@@ -499,6 +499,15 @@ local function aim_at(world_x, world_y)
     end
 end
 
+-- Hold or release a ControlsComponent button ("Fire", "Left", ...). On the frame it goes
+-- down (down and not was_down) also set its press frame, which is what the game reads as a press.
+local function press(button, down, was_down)
+    ComponentSetValue2(state.control_component, "mButtonDown" .. button, down)
+    if down and not was_down then
+        ComponentSetValue2(state.control_component, "mButtonFrame" .. button, GameGetFrameNum() + 1)
+    end
+end
+
 local throw = false
 
 local function fire_wand(enable)
@@ -520,26 +529,19 @@ local function fire_wand(enable)
         if state.dont_throw then
             return
         end
-        ComponentSetValue2(state.control_component, "mButtonDownRightClick", true)
-        ComponentSetValue2(state.control_component, "mButtonDownThrow", true)
-        if not throw then
-            ComponentSetValue2(state.control_component, "mButtonFrameRightClick", GameGetFrameNum() + 1)
-            ComponentSetValue2(state.control_component, "mButtonFrameThrow", GameGetFrameNum() + 1)
-        end
+        press("RightClick", true, throw)
+        press("Throw", true, throw)
         throw = true
     else
         if state.water_potion ~= nil then
             aim_at(0, 0)
             enable = true
         end
-        ComponentSetValue2(state.control_component, "mButtonDownRightClick", false)
-        ComponentSetValue2(state.control_component, "mButtonDownThrow", false)
-        ComponentSetValue2(state.control_component, "mButtonDownFire", enable)
+        press("RightClick", false)
+        press("Throw", false)
+        press("Fire", enable, state.was_firing_wand)
         ComponentSetValue2(state.control_component, "mButtonDownFire2", enable)
         if enable then
-            if not state.was_firing_wand then
-                ComponentSetValue2(state.control_component, "mButtonFrameFire", GameGetFrameNum() + 1)
-            end
             ComponentSetValue2(state.control_component, "mButtonLastFrameFire", GameGetFrameNum())
         end
         throw = false
@@ -1567,37 +1569,24 @@ local function update()
     end
     if do_kick and kick_wait + 24 < GameGetFrameNum() then
         kick_wait = GameGetFrameNum()
-        ComponentSetValue2(state.control_component, "mButtonDownKick", true)
-        ComponentSetValue2(state.control_component, "mButtonFrameKick", GameGetFrameNum() + 1)
+        press("Kick", true)
     else
-        ComponentSetValue2(state.control_component, "mButtonDownKick", false)
+        press("Kick", false)
     end
     choose_wand_actions()
     choose_movement()
 
-    ComponentSetValue2(state.control_component, "mButtonDownLeft", state.control_a)
-    if state.control_a and not state.was_a then
-        ComponentSetValue2(state.control_component, "mButtonFrameLeft", GameGetFrameNum() + 1)
-    end
+    press("Left", state.control_a, state.was_a)
     state.was_a = state.control_a
 
-    ComponentSetValue2(state.control_component, "mButtonDownRight", state.control_d)
-    if state.control_d and not state.was_d then
-        ComponentSetValue2(state.control_component, "mButtonFrameRight", GameGetFrameNum() + 1)
-    end
+    press("Right", state.control_d, state.was_d)
     state.was_d = state.control_d
 
-    ComponentSetValue2(state.control_component, "mButtonDownDown", state.control_s and not state.control_w)
-    ComponentSetValue2(state.control_component, "mButtonDownUp", state.control_w)
-    ComponentSetValue2(state.control_component, "mButtonDownFly", state.control_w)
-    if state.control_w and not state.was_w then
-        ComponentSetValue2(state.control_component, "mButtonFrameUp", GameGetFrameNum() + 1)
-        ComponentSetValue2(state.control_component, "mButtonFrameFly", GameGetFrameNum() + 1)
-    end
-    if state.control_s and not state.control_w and not state.was_s then
-        ComponentSetValue2(state.control_component, "mButtonFrameDown", GameGetFrameNum() + 1)
-    end
-    state.was_s = state.control_s and not state.control_w
+    local down = state.control_s and not state.control_w
+    press("Down", down, state.was_s)
+    press("Up", state.control_w, state.was_w)
+    press("Fly", state.control_w, state.was_w)
+    state.was_s = down
     state.was_w = state.control_w
     local _, y_n = EntityGetTransform(ctx.my_player.entity)
     ComponentSetValue2(state.control_component, "mFlyingTargetY", y_n - 10)
