@@ -363,9 +363,36 @@ local function is_frozen(entity)
     return effects.FROZEN == true and not effects.PROTECTION_MELEE
 end
 
-local function arc_potion(world_x, world_y)
+-- World position of the notplayer's hand, where shots and throws start.
+local function hand_pos()
     local arm = EntityGetAllChildren(ctx.my_player.entity, "player_arm_r")[1]
-    local ch_x, ch_y = EntityGetHotspot(arm, "hand", true)
+    return EntityGetHotspot(arm, "hand", true)
+end
+
+-- Where to aim at an entity: its hitbox center, or its position if it has no hitbox.
+local function target_center(entity)
+    local x, y = EntityGetFirstHitboxCenter(entity)
+    if x == nil then
+        x, y = EntityGetTransform(entity)
+    end
+    return x, y
+end
+
+local function set_aim(dx, dy, nx, ny)
+    ComponentSetValue2(state.control_component, "mAimingVector", dx, dy)
+    ComponentSetValue2(state.control_component, "mAimingVectorNormalized", nx, ny)
+end
+
+-- Vertical offsets to try, in order, when the straight line to a target is blocked.
+local AIM_OFFSETS = { 0, -7, 7 }
+
+local function set_aim_offset(offset)
+    state.aim_up = offset < 0
+    state.aim_down = offset > 0
+end
+
+local function arc_potion(world_x, world_y)
+    local ch_x, ch_y = hand_pos()
     local dx, dy = world_x - ch_x, world_y - ch_y
 
     ComponentSetValue2(state.control_component, "mMousePosition", world_x, world_y)
@@ -425,19 +452,16 @@ local function arc_potion(world_x, world_y)
     if is_behind then
         cos = -cos
     end
-    ComponentSetValue2(state.control_component, "mAimingVector", cos * 312, -sin * 312)
-    ComponentSetValue2(state.control_component, "mAimingVectorNormalized", cos, -sin)
+    set_aim(cos * 312, -sin * 312, cos, -sin)
 end
 
 local function aim_at(world_x, world_y)
     if state.good_potion ~= nil then
-        ComponentSetValue2(state.control_component, "mAimingVector", 0, 312)
-        ComponentSetValue2(state.control_component, "mAimingVectorNormalized", 0, 1)
+        set_aim(0, 312, 0, 1)
         ComponentSetValue2(state.control_component, "mMousePosition", world_x, world_y)
         return
     elseif state.water_potion ~= nil and not throw_water then
-        ComponentSetValue2(state.control_component, "mAimingVector", 0, -312)
-        ComponentSetValue2(state.control_component, "mAimingVectorNormalized", 0, -1)
+        set_aim(0, -312, 0, -1)
         ComponentSetValue2(state.control_component, "mMousePosition", world_x, world_y)
         return
     end
@@ -445,8 +469,7 @@ local function aim_at(world_x, world_y)
     if state.bad_potion ~= nil or throw_water then
         arc_potion(world_x, world_y)
     else
-        local arm = EntityGetAllChildren(ctx.my_player.entity, "player_arm_r")[1]
-        local ch_x, ch_y = EntityGetHotspot(arm, "hand", true)
+        local ch_x, ch_y = hand_pos()
         local dx, dy = world_x - ch_x, world_y - ch_y
 
         local dist = math.min(math.sqrt(dx * dx + dy * dy), 320)
@@ -646,10 +669,7 @@ local function choose_wand_actions()
         and state.target ~= nil
         and EntityGetIsAlive(state.target)
     then
-        local t_x, t_y = EntityGetFirstHitboxCenter(state.target)
-        if t_x == nil then
-            t_x, t_y = EntityGetTransform(state.target)
-        end
+        local t_x, t_y = target_center(state.target)
         if state.aim_up then
             t_y = t_y - 7
         elseif state.aim_down then
@@ -1306,20 +1326,23 @@ local function better_player(length, did_hit, new_has_ambrosia, new_target_is_po
     )
 end
 
+local function clear_target()
+    state.target = nil
+    state.last_length = nil
+    state.last_did_hit = true
+    target_has_ambrosia = false
+    target_is_polied = false
+end
+
 local function find_target()
     local ch_x, ch_y = EntityGetTransform(ctx.my_player.entity)
     local potential_targets = EntityGetInRadiusWithTag(ch_x, ch_y, MAX_RADIUS, "ew_client") or {}
-    local arm = EntityGetAllChildren(ctx.my_player.entity, "player_arm_r")[1]
-    local x, y = EntityGetHotspot(arm, "hand", true)
+    local x, y = hand_pos()
 
     if state.target ~= nil then
         local x1, y1 = EntityGetTransform(state.target)
         if x1 == nil then
-            state.target = nil
-            state.last_length = nil
-            state.last_did_hit = true
-            target_has_ambrosia = false
-            target_is_polied = false
+            clear_target()
         else
             local dx = x - x1
             local dy = y - y1
@@ -1329,31 +1352,21 @@ local function find_target()
                 or (state.last_length > (MAX_RADIUS + 128) * (MAX_RADIUS + 128))
                 or (IsInvisible(state.target) and state.last_length > (INVIS_RANGE + 32) * (INVIS_RANGE + 32))
             then
-                state.target = nil
-                state.last_length = nil
-                state.last_did_hit = true
-                target_has_ambrosia = false
-                target_is_polied = false
+                clear_target()
             end
         end
     end
     if state.target ~= nil then
-        local t_x, t_y = EntityGetFirstHitboxCenter(state.target)
-        if t_x == nil then
-            t_x, t_y = EntityGetTransform(state.target)
-        end
+        local t_x, t_y = target_center(state.target)
         state.aim_up = false
         state.aim_down = false
-        local did_hit, _, _ = RaytracePlatforms(x, y, t_x, t_y)
-        if did_hit then
-            did_hit, _, _ = RaytracePlatforms(x, y, t_x, t_y - 7)
+        -- Aim at the first offset with a clear line; did_hit stays true only if all are blocked.
+        local did_hit
+        for _, offset in ipairs(AIM_OFFSETS) do
+            did_hit = RaytracePlatforms(x, y, t_x, t_y + offset)
             if not did_hit then
-                state.aim_up = true
-            else
-                did_hit, _, _ = RaytracePlatforms(x, y, t_x, t_y + 7)
-                if not did_hit then
-                    state.aim_down = true
-                end
+                set_aim_offset(offset)
+                break
             end
         end
         state.last_did_hit = did_hit
@@ -1363,10 +1376,7 @@ local function find_target()
 
     for _, potential_target in ipairs(potential_targets) do
         if is_suitable_target(potential_target) then
-            local t_x, t_y = EntityGetFirstHitboxCenter(potential_target)
-            if t_x == nil then
-                t_x, t_y = EntityGetTransform(potential_target)
-            end
+            local t_x, t_y = target_center(potential_target)
             local dx = x - t_x
             local dy = y - t_y
             local length = dx * dx + dy * dy
@@ -1376,27 +1386,23 @@ local function find_target()
             then
                 goto continue
             end
-            local did_hit, _, _ = RaytracePlatforms(x, y, t_x, t_y)
             local new_has_ambrosia = has_ambrosia(potential_target)
             local new_target_is_polied = EntityHasTag(state.target, "polymorphed")
+            -- Take the first offset that makes this a better target. A clear line that
+            -- isn't better stops the search, a blocked one tries the next offset.
+            local did_hit
             local success = false
-            if better_player(length, did_hit, new_has_ambrosia, new_target_is_polied) then
-                success = true
-                state.aim_up = false
-                state.aim_down = false
-            elseif did_hit then
-                local did_hit_up, _, _ = RaytracePlatforms(x, y, t_x, t_y - 7)
-                if better_player(length, did_hit_up, new_has_ambrosia, new_target_is_polied) then
+            for n, offset in ipairs(AIM_OFFSETS) do
+                local hit = RaytracePlatforms(x, y, t_x, t_y + offset)
+                if n == 1 then
+                    did_hit = hit
+                end
+                if better_player(length, hit, new_has_ambrosia, new_target_is_polied) then
                     success = true
-                    state.aim_up = true
-                    state.aim_down = false
-                elseif did_hit_up then
-                    local did_hit_down, _, _ = RaytracePlatforms(x, y, t_x, t_y + 7)
-                    if better_player(length, did_hit_down, new_has_ambrosia, new_target_is_polied) then
-                        success = true
-                        state.aim_up = false
-                        state.aim_down = true
-                    end
+                    set_aim_offset(offset)
+                    break
+                elseif not hit then
+                    break
                 end
             end
             if success and (not IsInvisible(potential_target) or not did_hit) then
