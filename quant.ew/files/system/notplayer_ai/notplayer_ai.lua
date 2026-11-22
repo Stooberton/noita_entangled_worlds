@@ -992,87 +992,72 @@ end
 
 local no_tp
 
+-- Set the position, and set it again 30 frames later in case the body was moved
+-- while the area loaded, then give a small upward push.
+local function teleport(x, y)
+    async(function()
+        EntitySetTransform(ctx.my_player.entity, x, y)
+        wait(30)
+        EntitySetTransform(ctx.my_player.entity, x, y)
+        float()
+    end)
+end
+
+-- Where to put the notplayer for an area number, for each layout of the world.
+-- Points marked `once` share the no_tp flag: only the first of them is ever used.
+local AREA_EXITS = {
+    -- np.GetGameModeNr() == 2
+    nightmare = {
+        [1] = { 191, 1514 },
+        [2] = { 191, 4066 },
+        [3] = { 191, 6626 },
+        [4] = { 191, 10722 },
+        [5] = { 3244, 13084, once = true },
+        [6] = { 1900, 13100, once = true },
+        [8] = { 6400, 15000 },
+    },
+    new_game_plus = {
+        [1] = { 191, 1514 },
+        [2] = { 191, 3040 },
+        [3] = { 191, 6626 },
+        [4] = { 191, 10722 },
+        [5] = { 3244, 13084, once = true },
+        [6] = { 1900, 13100, once = true },
+        [8] = { 6400, 15000 },
+    },
+    normal = {
+        [1] = { 191, 1514 },
+        [2] = { 191, 3066 },
+        [3] = { 191, 5114 },
+        [4] = { 191, 6634 },
+        [5] = { 191, 8696 },
+        [6] = { 191, 10730 },
+        [7] = { 3244, 13084, once = true },
+        [8] = { 1900, 13100, once = true },
+        [10] = { 6400, 15000 },
+    },
+}
+
 local function teleport_to_area(area)
-    local x, y
+    local exits
     if np.GetGameModeNr() == 2 then
-        if area == 1 then
-            x, y = 191, 1514
-        elseif area == 2 then
-            x, y = 191, 4066
-        elseif area == 3 then
-            x, y = 191, 6626
-        elseif area == 4 then
-            x, y = 191, 10722
-        elseif area == 5 then
-            if no_tp == nil then
-                no_tp = true
-                x, y = 3244, 13084
-            end
-        elseif area == 6 then
-            if no_tp == nil then
-                no_tp = true
-                x, y = 1900, 13100
-            end
-        elseif area == 8 then
-            x, y = 6400, 15000
-        end
+        exits = AREA_EXITS.nightmare
     elseif tonumber(SessionNumbersGetValue("NEW_GAME_PLUS_COUNT")) > 0 then
-        if area == 1 then
-            x, y = 191, 1514
-        elseif area == 2 then
-            x, y = 191, 3040
-        elseif area == 3 then
-            x, y = 191, 6626
-        elseif area == 4 then
-            x, y = 191, 10722
-        elseif area == 5 then
-            if no_tp == nil then
-                no_tp = true
-                x, y = 3244, 13084
-            end
-        elseif area == 6 then
-            if no_tp == nil then
-                no_tp = true
-                x, y = 1900, 13100
-            end
-        elseif area == 8 then
-            x, y = 6400, 15000
-        end
+        exits = AREA_EXITS.new_game_plus
     else
-        if area == 1 then
-            x, y = 191, 1514
-        elseif area == 2 then
-            x, y = 191, 3066
-        elseif area == 3 then
-            x, y = 191, 5114
-        elseif area == 4 then
-            x, y = 191, 6634
-        elseif area == 5 then
-            x, y = 191, 8696
-        elseif area == 6 then
-            x, y = 191, 10730
-        elseif area == 7 then
-            if no_tp == nil then
-                no_tp = true
-                x, y = 3244, 13084
-            end
-        elseif area == 8 then
-            if no_tp == nil then
-                no_tp = true
-                x, y = 1900, 13100
-            end
-        elseif area == 10 then
-            x, y = 6400, 15000
+        exits = AREA_EXITS.normal
+    end
+    local exit = exits[area]
+    if exit == nil then
+        return
+    end
+    if exit.once then
+        if no_tp ~= nil then
+            return
         end
+        no_tp = true
     end
-    if x ~= nil then
-        async(function()
-            EntitySetTransform(ctx.my_player.entity, x, y)
-            wait(30)
-            EntitySetTransform(ctx.my_player.entity, x, y)
-            float()
-        end)
-    end
+    teleport(exit[1], exit[2])
 end
 
 local function teleport_to_next_hm()
@@ -1114,12 +1099,7 @@ local function teleport_outside_cursed()
     local x, _ = EntityGetTransform(ctx.my_player.entity)
     local how_far_right = (x - (BiomeMapGetSize() * 256)) % (BiomeMapGetSize() * 512)
     if how_far_right <= 512 or how_far_right >= (BiomeMapGetSize() * 512) - 512 then
-        async(function()
-            EntitySetTransform(ctx.my_player.entity, 14074, -820)
-            wait(30)
-            EntitySetTransform(ctx.my_player.entity, 14074, -820)
-            float()
-        end)
+        teleport(14074, -820)
     end
 end
 
