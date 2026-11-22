@@ -711,6 +711,49 @@ local material_gas = -1
 
 local stick = false
 
+local function steer_left(left)
+    state.control_a = left
+    state.control_d = not left
+end
+
+-- Out of breath: go up while there is flight left, otherwise go down.
+local function seek_air(air, fly)
+    if air < 2 then
+        if fly < 0.5 then
+            state.control_s = true
+            state.control_w = false
+        else
+            state.control_w = true
+            state.control_s = false
+        end
+    end
+end
+
+-- Keep more distance from the target: start from the current distance, then grow by 10.
+local function widen_space(dist)
+    if give_space == 100 then
+        give_space = math.abs(dist)
+    else
+        give_space = give_space + 10
+    end
+    swap_side = false
+end
+
+-- Avoid a point for one minute.
+local function avoid_point(x, y)
+    table.insert(state.stay_away, { x, y, nil, GameGetFrameNum() + 60 * 60 })
+end
+
+-- While a timed move is active, fly and steer; once it runs out, clear it.
+local function continue_move(left)
+    if move > GameGetFrameNum() then
+        state.control_w = true
+        steer_left(left)
+    else
+        move = -1
+    end
+end
+
 local function choose_movement()
     local my_x, my_y = EntityGetTransform(ctx.my_player.entity)
     local did_hit_down, _, _ = RaytracePlatforms(my_x, my_y, my_x, my_y + 2)
@@ -756,15 +799,7 @@ local function choose_movement()
             move = -1
         end
 
-        if air < 2 then
-            if fly < 0.5 then
-                state.control_s = true
-                state.control_w = false
-            else
-                state.control_w = true
-                state.control_s = false
-            end
-        end
+        seek_air(air, fly)
         return
     end
     if state.attack_foot then
@@ -812,12 +847,7 @@ local function choose_movement()
             stop_y = true
             did_hit_down, _, _ = RaytracePlatforms(my_x, my_y, my_x, my_y + 12)
             if did_hit_down then
-                if give_space == 100 then
-                    give_space = math.abs(dist)
-                else
-                    give_space = give_space + 10
-                end
-                swap_side = false
+                widen_space(dist)
             end
         end
     else
@@ -839,12 +869,7 @@ local function choose_movement()
     local did_hit_1, _, _ = RaytracePlatforms(my_x, my_y, my_x + 16, my_y)
     local did_hit_2, _, _ = RaytracePlatforms(my_x, my_y, my_x - 16, my_y)
     if (dist > 0 and dist > give_space and did_hit_2) or (dist < 0 and -dist > give_space and did_hit_1) then
-        if give_space == 100 then
-            give_space = math.abs(dist)
-        else
-            give_space = give_space + 10
-        end
-        swap_side = false
+        widen_space(dist)
     elseif give_space > 200 then
         local did_hit_3, _, _ = RaytracePlatforms(my_x, my_y, my_x + 100, my_y)
         local did_hit_4, _, _ = RaytracePlatforms(my_x, my_y, my_x - 100, my_y)
@@ -896,18 +921,9 @@ local function choose_movement()
     end
     local pdx, pdy = closest[2], closest[3]
     if math.abs(pdy) < 60 and math.abs(pdx) < 55 then
-        if pdx < 0 then
-            state.control_d = true
-            state.control_a = false
-        else
-            state.control_a = true
-            state.control_d = false
-        end
-        if pdy < 0 then
-            state.control_w = false
-        else
-            state.control_w = true
-        end
+        -- Move away from the point.
+        steer_left(pdx >= 0)
+        state.control_w = pdy >= 0
     end
 
     if ComponentGetValue2(state.damage_model, "mLiquidCount") == 0 then
@@ -916,12 +932,12 @@ local function choose_movement()
             if did_hit_down_10 then
                 local did_hit_3, _, _ = RaytracePlatforms(my_x, my_y, my_x + 100, my_y)
                 if not did_hit_3 then
-                    table.insert(state.stay_away, { my_x - 8, my_y + 8, nil, GameGetFrameNum() + 60 * 60 })
+                    avoid_point(my_x - 8, my_y + 8)
                 else
-                    table.insert(state.stay_away, { my_x + 8, my_y + 8, nil, GameGetFrameNum() + 60 * 60 })
+                    avoid_point(my_x + 8, my_y + 8)
                 end
             else
-                table.insert(state.stay_away, { my_x, my_y - 8, nil, GameGetFrameNum() + 60 * 60 })
+                avoid_point(my_x, my_y - 8)
                 material_gas = GameGetFrameNum() + 30
                 if (dist > 0 and did_hit_2) or (dist < 0 and did_hit_1) then
                     give_space = give_space + 10
@@ -932,41 +948,15 @@ local function choose_movement()
             end
         else
             material_gas = -1
-            if move > GameGetFrameNum() then
-                state.control_w = true
-                if my_x > t_x then
-                    state.control_a = true
-                    state.control_d = false
-                else
-                    state.control_d = true
-                    state.control_a = false
-                end
-            else
-                move = -1
-            end
+            continue_move(my_x > t_x)
         end
     elseif state.dtype == 32 or state.init_timer < no_shoot_time then
-        table.insert(state.stay_away, { my_x, my_y + 8, nil, GameGetFrameNum() + 60 * 60 })
+        avoid_point(my_x, my_y + 8)
         move = GameGetFrameNum() + 120
         state.control_w = true
-        if my_x > t_x then
-            state.control_a = true
-            state.control_d = false
-        else
-            state.control_d = true
-            state.control_a = false
-        end
-    elseif move > GameGetFrameNum() then
-        state.control_w = true
-        if my_x > t_x then
-            state.control_a = true
-            state.control_d = false
-        else
-            state.control_d = true
-            state.control_a = false
-        end
+        steer_left(my_x > t_x)
     else
-        move = -1
+        continue_move(my_x > t_x)
     end
     state.dtype = 0
     if (is_froze or state.kick_mode) and math.abs(dist) < 10 and my_y < t_y then
@@ -977,15 +967,7 @@ local function choose_movement()
     if did_hit_up and state.water_potion ~= nil then
         state.control_w = false
     end
-    if air < 2 then
-        if fly < 0.5 then
-            state.control_s = true
-            state.control_w = false
-        else
-            state.control_w = true
-            state.control_s = false
-        end
-    end
+    seek_air(air, fly)
     if fly < 0.1 then
         state.control_w = false
     end
