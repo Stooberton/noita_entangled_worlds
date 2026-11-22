@@ -226,13 +226,28 @@ local function find_teleport_wand()
     end
 end
 
+-- The list in `lists` (bad_wands or good_wands) for the current target, created if missing.
+local function list_for_target(lists)
+    local key = state.target or 1
+    local list = lists[key]
+    if list == nil then
+        list = {}
+        lists[key] = list
+    end
+    return list
+end
+
+-- The best wand that is neither empty nor known to be bad against the current target.
+local function find_usable_wand()
+    return wandfinder.find_attack_wand(combine_tables(state.empty_wands, state.bad_wands[state.target or 1]))
+end
+
 local function find_new_wand()
     local children = EntityGetAllChildren(state.attack_wand)
     local kick_mode
     if children == nil then
         table.insert(state.empty_wands, state.attack_wand)
-        state.attack_wand, kick_mode =
-            wandfinder.find_attack_wand(combine_tables(state.empty_wands, state.bad_wands[state.target or 1]))
+        state.attack_wand, kick_mode = find_usable_wand()
         changed_held = true
     else
         local bad_mod = false
@@ -248,12 +263,8 @@ local function find_new_wand()
                     or EntityGetFirstComponent(child, "ElectricitySourceComponent") ~= nil
                 )
             then
-                if state.bad_wands[state.target or 1] == nil then
-                    state.bad_wands[state.target or 1] = {}
-                end
-                table.insert(state.bad_wands[state.target or 1], state.attack_wand)
-                state.attack_wand =
-                    wandfinder.find_attack_wand(combine_tables(state.empty_wands, state.bad_wands[state.target or 1]))
+                table.insert(list_for_target(state.bad_wands), state.attack_wand)
+                state.attack_wand = find_usable_wand()
                 changed_held = true
                 return
             end
@@ -297,8 +308,7 @@ local function find_new_wand()
             if state.attack_wand == state.teleport_wand then
                 state.attack_wand, kick_mode = wandfinder.find_attack_wand(state.empty_wands)
             else
-                state.attack_wand, kick_mode =
-                    wandfinder.find_attack_wand(combine_tables(state.empty_wands, state.bad_wands[state.target or 1]))
+                state.attack_wand, kick_mode = find_usable_wand()
             end
             changed_held = true
         end
@@ -1440,23 +1450,18 @@ local function cycle_wands()
         and state.init_timer > no_shoot_time
     then
         local hp = util.get_ent_health(state.target)
-        if state.good_wands[state.target or 1] == nil then
-            state.good_wands[state.target or 1] = {}
-        end
+        local good_wands = list_for_target(state.good_wands)
         if state.target_hp[1] == hp then
             local f = state.target_hp[2] + 64
-            if table.contains(state.good_wands[state.target or 1], state.attack_wand) then
+            if table.contains(good_wands, state.attack_wand) then
                 f = f + 256
             end
             if GameGetFrameNum() == f then
-                if state.bad_wands[state.target or 1] == nil then
-                    state.bad_wands[state.target or 1] = {}
+                local bad_wands = list_for_target(state.bad_wands)
+                if not table.contains(bad_wands, state.attack_wand) then
+                    table.insert(bad_wands, state.attack_wand)
                 end
-                if not table.contains(state.bad_wands[state.target or 1], state.attack_wand) then
-                    table.insert(state.bad_wands[state.target or 1], state.attack_wand)
-                end
-                state.attack_wand =
-                    wandfinder.find_attack_wand(combine_tables(state.empty_wands, state.bad_wands[state.target or 1]))
+                state.attack_wand = find_usable_wand()
                 if state.attack_wand == nil then
                     state.bad_wands[state.target or 1] = {}
                     state.attack_wand = wandfinder.find_attack_wand(state.empty_wands)
@@ -1465,10 +1470,8 @@ local function cycle_wands()
                 state.target_hp = { -1, -1 }
             end
         else
-            if
-                state.target_hp[1] ~= -1 and not table.contains(state.good_wands[state.target or 1], state.attack_wand)
-            then
-                table.insert(state.good_wands[state.target or 1], state.attack_wand)
+            if state.target_hp[1] ~= -1 and not table.contains(good_wands, state.attack_wand) then
+                table.insert(good_wands, state.attack_wand)
             end
             state.target_hp = { hp, GameGetFrameNum() }
         end
