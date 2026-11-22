@@ -117,43 +117,63 @@ local ignore_spell = {
     "TORCH_ELECTRIC",
 }
 
-local function get_potions_of_type(type)
-    local potions = {}
-    local children = EntityGetAllChildren(ctx.my_player.entity)
-    if children == nil then
-        return potions
+-- The material lists above as sets, built on first use, so a membership test is one lookup.
+local name_sets = {}
+
+local function name_set(list)
+    local set = name_sets[list]
+    if set == nil then
+        set = {}
+        for _, name in ipairs(list) do
+            set[name] = true
+        end
+        name_sets[list] = set
     end
+    return set
+end
+
+local function quick_inventory(entity)
     local items
-    for _, child in pairs(children) do
+    for _, child in ipairs(EntityGetAllChildren(entity) or {}) do
         if EntityGetName(child) == "inventory_quick" then
             items = child
         end
     end
-    local is_bad = type == bad_mats
-    local is_water = type == water_mats
-    local children_items = EntityGetAllChildren(items)
-    if children_items == nil then
+    return items
+end
+
+-- How much of a container's contents is a material in `list`, and how much is not.
+local function material_amounts(item, list)
+    local mat = EntityGetFirstComponent(item, "MaterialInventoryComponent")
+    if mat == nil then
+        return 0, 0
+    end
+    local names = name_set(list)
+    local matching = 0
+    local other = 0
+    for id, amt in pairs(ComponentGetValue2(mat, "count_per_material_type") or {}) do
+        if amt ~= 0 then
+            if names[CellFactory_GetName(id - 1)] then
+                matching = matching + amt
+            else
+                other = other + amt
+            end
+        end
+    end
+    return matching, other
+end
+
+local function get_potions_of_type(type)
+    local potions = {}
+    local items = quick_inventory(ctx.my_player.entity)
+    if items == nil then
         return potions
     end
-    for _, item in ipairs(children_items or {}) do
+    local is_bad = type == bad_mats
+    local is_water = type == water_mats
+    for _, item in ipairs(EntityGetAllChildren(items) or {}) do
         if EntityHasTag(item, "potion") then
-            local mat = EntityGetFirstComponent(item, "MaterialInventoryComponent")
-            local materials = ComponentGetValue2(mat, "count_per_material_type")
-            local total = 0
-            for id, amt in pairs(materials or {}) do
-                if amt ~= 0 then
-                    local name = CellFactory_GetName(id - 1)
-                    local use = false
-                    for _, n in ipairs(type) do
-                        if name == n then
-                            use = true
-                        end
-                    end
-                    if use then
-                        total = total + amt
-                    end
-                end
-            end
+            local total = material_amounts(item, type)
             if total >= 500 or (is_water and total >= 100) then
                 table.insert(potions, item)
             end
@@ -174,30 +194,8 @@ local function get_potions_of_type(type)
 end
 
 local function is_potion_of_type(item, type)
-    local mat = EntityGetFirstComponent(item, "MaterialInventoryComponent")
-    if mat == nil then
-        return false
-    end
-    local materials = ComponentGetValue2(mat, "count_per_material_type")
-    local other = 0
-    local water = 0
-    for id, amt in pairs(materials or {}) do
-        if amt ~= 0 then
-            local name = CellFactory_GetName(id - 1)
-            local use = false
-            for _, n in ipairs(type) do
-                if name == n then
-                    use = true
-                end
-            end
-            if use then
-                water = water + amt
-            else
-                other = other + amt
-            end
-        end
-    end
-    return water >= other and water ~= 0
+    local matching, other = material_amounts(item, type)
+    return matching >= other and matching ~= 0
 end
 
 local do_kick
@@ -311,28 +309,42 @@ local function find_new_wand()
     end
 end
 
-local function has_pheremoned(entity)
+-- Whether a stain (an index into StatusEffectDataComponent.stain_effects) is strong enough to count.
+-- nil when the entity has no StatusEffectDataComponent.
+local function has_stain(entity, index)
     local com = EntityGetFirstComponentIncludingDisabled(entity, "StatusEffectDataComponent")
     if com == nil then
         return
     end
     local stains = ComponentGetValue2(com, "stain_effects")
-    return stains ~= nil and stains[17] ~= nil and stains[17] >= 0.15
+    return stains ~= nil and stains[index] ~= nil and stains[index] >= 0.15
+end
+
+local function has_pheremoned(entity)
+    return has_stain(entity, 17)
 end
 
 local function has_ambrosia(entity)
-    local com = EntityGetFirstComponentIncludingDisabled(entity, "StatusEffectDataComponent")
-    if com == nil then
-        return
+    return has_stain(entity, 24)
+end
+
+-- The effects of an entity's game effect children, as a set of effect names.
+local function effects_of(entity)
+    local effects = {}
+    for _, ent in ipairs(EntityGetAllChildren(entity) or {}) do
+        local com = EntityGetFirstComponent(ent, "GameEffectComponent")
+        if com ~= nil then
+            effects[ComponentGetValue2(com, "effect")] = true
+        end
     end
-    local stains = ComponentGetValue2(com, "stain_effects")
-    return stains ~= nil and stains[24] ~= nil and stains[24] >= 0.15
+    return effects
 end
 
 local function needs_douse(entity)
     local damage_model = EntityGetFirstComponentIncludingDisabled(entity, "DamageModelComponent")
-    local prot_fire = false
-    local prot_toxic = false
+    local effects = effects_of(entity)
+    local prot_fire = effects.PROTECTION_FIRE == true
+    local prot_toxic = effects.PROTECTION_RADIOACTIVITY == true
     if damage_model ~= nil then
         local hp = ComponentGetValue2(damage_model, "hp")
         local max_hp = ComponentGetValue2(damage_model, "max_hp")
@@ -340,54 +352,15 @@ local function needs_douse(entity)
             prot_toxic = true
         end
     end
-    for _, ent in ipairs(EntityGetAllChildren(entity) or {}) do
-        local com = EntityGetFirstComponent(ent, "GameEffectComponent")
-        if com ~= nil then
-            local name = ComponentGetValue2(com, "effect")
-            if name == "PROTECTION_FIRE" then
-                prot_fire = true
-            elseif name == "PROTECTION_RADIOACTIVITY" then
-                prot_toxic = true
-            end
-            if prot_toxic and prot_fire then
-                break
-            end
-        end
-    end
-    for _, ent in ipairs(EntityGetAllChildren(entity) or {}) do
-        local com = EntityGetFirstComponent(ent, "GameEffectComponent")
-        if com ~= nil then
-            local name = ComponentGetValue2(com, "effect")
-            if (name == "ON_FIRE" and not prot_fire) or (name == "RADIOACTIVE" and not prot_toxic) then
-                return true
-            end
-        end
-    end
-    local com = EntityGetFirstComponentIncludingDisabled(entity, "StatusEffectDataComponent")
-    if com == nil then
-        return
-    end
-    local stains = ComponentGetValue2(com, "stain_effects")
-    if stains ~= nil and stains[8] ~= nil and stains[8] >= 0.15 then
+    if (effects.ON_FIRE and not prot_fire) or (effects.RADIOACTIVE and not prot_toxic) then
         return true
     end
-    return false
+    return has_stain(entity, 8) == true
 end
 
 local function is_frozen(entity)
-    local frozen = false
-    for _, ent in ipairs(EntityGetAllChildren(entity) or {}) do
-        local com = EntityGetFirstComponent(ent, "GameEffectComponent")
-        if com ~= nil then
-            local name = ComponentGetValue2(com, "effect")
-            if name == "FROZEN" then
-                frozen = true
-            elseif name == "PROTECTION_MELEE" then
-                return false
-            end
-        end
-    end
-    return frozen
+    local effects = effects_of(entity)
+    return effects.FROZEN == true and not effects.PROTECTION_MELEE
 end
 
 local function arc_potion(world_x, world_y)
