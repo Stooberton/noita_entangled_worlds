@@ -1121,6 +1121,23 @@ local function teleport_outside_cursed()
     end
 end
 
+local function drop_water_potion()
+    state.water_potion = nil
+    throw_water = false
+    state.bathe = false
+    changed_held = true
+end
+
+-- Hold `item`. If `field` (a state key such as "bad_potion") is empty, record the item there.
+local function hold_item(item, field)
+    state.expected_held = item
+    np.SetActiveHeldEntity(ctx.my_player.entity, item, false, false)
+    if field ~= nil and state[field] == nil then
+        state[field] = item
+        changed_held = true
+    end
+end
+
 local function hold_something()
     if state.init_timer == 10 then
         state.attack_wand = wandfinder.find_attack_wand({ state.attack_wand })
@@ -1170,10 +1187,7 @@ local function hold_something()
     if state.water_potions[1] == nil or not is_potion_of_type(state.water_potions[1], water_mats) then
         table.remove(state.water_potions, 1)
         if state.water_potion ~= nil then
-            state.water_potion = nil
-            throw_water = false
-            state.bathe = false
-            changed_held = true
+            drop_water_potion()
         end
     end
     if
@@ -1184,10 +1198,7 @@ local function hold_something()
             or (throw_water and not target_is_ambrosia)
         )
     then
-        state.water_potion = nil
-        throw_water = false
-        state.bathe = false
-        changed_held = true
+        drop_water_potion()
     end
 
     if GameGetFrameNum() % 120 == 40 then
@@ -1259,40 +1270,24 @@ local function hold_something()
     end
 
     if (has_water_potion or state.water_potion ~= nil) and state.water_potions[1] ~= nil then
-        state.expected_held = state.water_potions[1]
-        np.SetActiveHeldEntity(ctx.my_player.entity, state.water_potions[1], false, false)
-        if state.water_potion == nil then
-            state.water_potion = state.water_potions[1]
-            changed_held = true
-        end
+        hold_item(state.water_potions[1], "water_potion")
         throw_water = target_is_ambrosia
         if throw_water then
             state.had_potion = true
         end
         state.bathe = not target_is_ambrosia
     elseif (has_bad_potion or state.bad_potion ~= nil or tablet) and state.bad_potions[i] ~= nil then
-        state.expected_held = state.bad_potions[i]
         if EntityHasTag(state.bad_potions[i], "potion") then
             state.had_potion = true
         end
-        np.SetActiveHeldEntity(ctx.my_player.entity, state.bad_potions[i], false, false)
-        if state.bad_potion == nil then
-            state.bad_potion = state.bad_potions[i]
-            changed_held = true
-        end
+        hold_item(state.bad_potions[i], "bad_potion")
     elseif (has_good_potion or state.good_potion ~= nil) and state.good_potions[1] ~= nil then
         if EntityHasTag(state.good_potions[1], "potion") then
             state.had_potion = true
         end
-        state.expected_held = state.good_potions[1]
-        np.SetActiveHeldEntity(ctx.my_player.entity, state.good_potions[1], false, false)
-        if state.good_potion == nil then
-            state.good_potion = state.good_potions[1]
-            changed_held = true
-        end
+        hold_item(state.good_potions[1], "good_potion")
     elseif state.attack_wand ~= nil then
-        state.expected_held = state.attack_wand
-        np.SetActiveHeldEntity(ctx.my_player.entity, state.attack_wand, false, false)
+        hold_item(state.attack_wand)
     end
     local holding2 = ComponentGetValue2(inventory, "mActualActiveItem")
     if holding ~= holding2 then
