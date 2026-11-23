@@ -153,6 +153,7 @@ local function handle_message(msg)
         and net_handling[msg_decoded.kind][msg_decoded.key] ~= nil
         and (not ctx.run_ended or msg_decoded.key == "join_notify")
         and (ctx.ready or msg_decoded.kind ~= "mod")
+        and not (msg_decoded.kind == "mod" and ctx.left_peers[msg_decoded.peer_id])
     then
         util.tpcall(
             net_handling[msg_decoded.kind][msg_decoded.key],

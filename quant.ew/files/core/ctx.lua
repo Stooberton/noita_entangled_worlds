@@ -16,6 +16,9 @@ ctx.init = function()
     ctx.host_id = 0
     ctx.my_id = nil
     ctx.players = {}
+    -- Peers that left and have not joined again. Their messages can still arrive after the leave,
+    -- and any of them would otherwise spawn a new puppet that nothing removes.
+    ctx.left_peers = {}
     ctx.run_ended = false
     ctx.player_data_by_local_entity = {}
     ctx.item_prevent_localize = {}
