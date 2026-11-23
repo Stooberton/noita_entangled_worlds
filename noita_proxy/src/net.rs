@@ -1578,6 +1578,17 @@ impl NetManager {
                     prob.min(100) as u8,
                 ));
             }
+            Some("convert_materials") => {
+                // Pairs of material ids: everything of the first became the second, in order.
+                let mut conversions = Vec::new();
+                while let (Some(from), Some(to)) = (
+                    msg.next().and_then(|s| s.parse::<u16>().ok()),
+                    msg.next().and_then(|s| s.parse::<u16>().ok()),
+                ) {
+                    conversions.push((from, to));
+                }
+                state.world.convert_materials(&conversions);
+            }
             Some("flush_exp") => {
                 state
                     .world

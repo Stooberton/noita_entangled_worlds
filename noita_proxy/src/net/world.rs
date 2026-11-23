@@ -739,6 +739,25 @@ impl WorldManager {
         });
     }
 
+    /// A material was converted everywhere in the game (a fungal shift). The games convert the
+    /// chunks they have loaded, but the stored copies, which are what a chunk is loaded from
+    /// when nobody has it, still hold the old material and would bring it back. Applies the
+    /// conversions, in order, to every stored chunk. Only the host keeps a store.
+    pub(crate) fn convert_materials(&mut self, conversions: &[(u16, u16)]) {
+        if conversions.is_empty() {
+            return;
+        }
+        for (&coord, data) in self.chunk_storage.iter_mut() {
+            let mut changed = false;
+            for &(from, to) in conversions {
+                changed |= data.convert_material(from, to);
+            }
+            if changed {
+                let _ = self.tx.send((coord, data.clone()));
+            }
+        }
+    }
+
     pub(crate) fn get_noita_updates(&mut self) -> Vec<Vec<u8>> {
         // Sends random data to noita to check if it crashes.
         if env::var_os("NP_WORLD_SYNC_TEST").is_some() && self.current_update.is_multiple_of(10) {
@@ -3899,4 +3918,34 @@ fn late_transfer_ok_after_giving_up_is_ignored() {
         world.chunk_state.get(&chunk),
         Some(ChunkState::RequestAuthority { .. })
     ));
+}
+
+#[cfg(test)]
+#[test]
+#[serial]
+fn conversions_reach_the_stored_chunks_in_order() {
+    let (mut world, _, _, _, _) =
+        WorldManager::new(true, OmniPeerId(0), SaveState::new("/tmp/ew_tmp_save"));
+    let a = ChunkCoord(0, 0);
+    let b = ChunkCoord(1, 0);
+    let c = ChunkCoord(2, 0);
+    world.chunk_storage.insert(a, ChunkData::new(1));
+    world.chunk_storage.insert(b, ChunkData::new(2));
+    world.chunk_storage.insert(c, ChunkData::new(9));
+
+    // Two shifts, the second one converts what the first one made.
+    world.convert_materials(&[(1, 2), (2, 3)]);
+
+    let material_of = |coord: ChunkCoord| {
+        let data = world.chunk_storage.get(&coord).unwrap();
+        let run = data.runs[0];
+        bitcode::encode(&run.data)
+    };
+    let three = bitcode::encode(&ChunkData::new(3).runs[0].data);
+    assert_eq!(material_of(a), three);
+    assert_eq!(material_of(b), three);
+    assert_eq!(
+        material_of(c),
+        bitcode::encode(&ChunkData::new(9).runs[0].data)
+    );
 }
