@@ -681,6 +681,12 @@ impl NetManager {
     ) {
         match net_event {
             omni::OmniNetworkEvent::PeerConnected(id) => {
+                // Tangled reports a connection to ourselves; Steam does not. Treating it as a
+                // new peer makes the host send itself StartGame, whose handler resets the world,
+                // DES and flags, and so wipes a restored save on the first tick.
+                if id == self.peer.my_id() {
+                    return;
+                }
                 self.broadcast(&NetMsg::Welcome, Reliability::Reliable);
                 info!("Peer connected {id}");
                 if self.peer.my_id() == self.peer.host_id() {
