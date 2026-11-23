@@ -56,6 +56,16 @@ impl InterestTracker {
         std::mem::take(&mut self.lost_interest)
     }
 
+    /// Puts peers back in the queue that `got_any_new_interested` hands out, for the ones whose
+    /// first message could not be sent. Only peers that are still interested, and not queued yet.
+    pub(crate) fn requeue_new_interested(&mut self, peers: &[PeerId]) {
+        for peer in peers {
+            if self.interested_peers.contains(peer) && !self.added_any.contains(peer) {
+                self.added_any.push(*peer);
+            }
+        }
+    }
+
     pub(crate) fn remove_peer(&mut self, peer: PeerId) {
         self.interested_peers.remove(&peer);
         self.added_any.retain(|p| p != &peer);
@@ -73,5 +83,53 @@ impl InterestTracker {
     pub(crate) fn reset_interest_for(&mut self, source: PeerId) {
         // No need to count peer as "lost_interest" in this case.
         self.interested_peers.remove(&source);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::{WorldPos, des::InterestRequest};
+
+    fn request_at(tracker: &mut InterestTracker, peer: PeerId, x: i32, y: i32) {
+        tracker.handle_interest_request(
+            peer,
+            InterestRequest {
+                pos: WorldPos { x, y },
+            },
+        );
+    }
+
+    #[test]
+    fn peers_whose_first_message_failed_are_handed_out_again() {
+        let mut tracker = InterestTracker::new(100.0);
+        tracker.set_center(0.0, 0.0);
+        let (a, b) = (PeerId(1), PeerId(2));
+        request_at(&mut tracker, a, 10, 10);
+        request_at(&mut tracker, b, 20, 20);
+        let first = tracker.got_any_new_interested();
+        assert_eq!(first.len(), 2);
+        assert!(tracker.got_any_new_interested().is_empty());
+
+        // The send failed: both come back, once each, even if asked twice.
+        tracker.requeue_new_interested(&first);
+        tracker.requeue_new_interested(&first);
+        let mut again = tracker.got_any_new_interested();
+        again.sort_by_key(|p| p.0);
+        assert_eq!(again, vec![a, b]);
+    }
+
+    #[test]
+    fn a_peer_that_lost_interest_is_not_requeued() {
+        let mut tracker = InterestTracker::new(100.0);
+        tracker.set_center(0.0, 0.0);
+        let a = PeerId(1);
+        request_at(&mut tracker, a, 10, 10);
+        let first = tracker.got_any_new_interested();
+        // Far away, beyond the radius and the hysteresis: no longer interested.
+        request_at(&mut tracker, a, 1_000_000, 0);
+        assert!(!tracker.contains(a));
+        tracker.requeue_new_interested(&first);
+        assert!(tracker.got_any_new_interested().is_empty());
     }
 }

@@ -2534,6 +2534,18 @@ impl RemoteDiffModel {
         }
         for lid in to_remove {
             self.grab_request.push(lid);
+            // The owner is asked to remove the item (RequestGrab), but it ignores the request when
+            // it no longer tracks the item, for example when it has just released it. Then nobody
+            // would take the item out of the proxy's storage, and it would come back there for the
+            // next peer that asks for it, as a second copy of what is now in this player's inventory.
+            // The proxy does not check who removes an entity, and removing it twice is harmless.
+            if let Some(gid) = self.lid_to_gid.get(&lid).copied()
+                && let Err(err) = ctx.net.send(&NoitaOutbound::DesToProxy(
+                    shared::des::DesToProxy::DeleteEntity(gid, None),
+                ))
+            {
+                print_error(err)?;
+            }
             self.entity_infos.remove(&lid);
         }
         // Marks of entities that are gone are of no use; drop them now and then.

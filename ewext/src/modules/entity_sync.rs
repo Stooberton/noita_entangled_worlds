@@ -721,6 +721,7 @@ impl Module for EntitySync {
             if !new_intersects.is_empty() {
                 self.local_diff_model.make_init();
                 let res = std::mem::take(&mut self.local_diff_model.init_buffer);
+                let retry = new_intersects.clone();
                 let (RemoteDes::EntityInit(diff), err) = send_remotedes_ret(
                     ctx,
                     true,
@@ -731,6 +732,12 @@ impl Module for EntitySync {
                 };
                 self.local_diff_model.init_buffer = diff;
                 self.local_diff_model.uninit();
+                if err.is_err() {
+                    // The peers are already counted as interested, so they would get only the
+                    // later diffs and never see the entities that exist now. Ask again next frame;
+                    // a peer that did get it receives the init a second time, which does no harm.
+                    self.interest_tracker.requeue_new_interested(&retry);
+                }
                 err?;
             }
             {
