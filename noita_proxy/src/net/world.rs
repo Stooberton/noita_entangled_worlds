@@ -203,6 +203,10 @@ pub(crate) struct WorldManager {
     world_num: i32,
     pub materials: FxHashMap<u16, (u32, u32, CellType, u32)>,
     is_storage_recent: FxHashSet<ChunkCoord>,
+    /// Host only: chunks whose stored copy is older than the terrain players have, because their
+    /// authority left without handing its copy back. A grant for one of these carries no data, so
+    /// the new authority keeps its own copy (current if it was listening) and stores that instead.
+    stale_storage: FxHashSet<ChunkCoord>,
     explosion_pointer: FxHashMap<ChunkCoord, Vec<usize>>,
     explosion_data: Vec<(usize, usize, ExTarget, u64)>,
     explosion_heap: Vec<ExplosionData>,
@@ -281,6 +285,7 @@ impl WorldManager {
                     world_num: 0,
                     materials: Default::default(),
                     is_storage_recent: Default::default(),
+                    stale_storage: Default::default(),
                     explosion_pointer: Default::default(),
                     explosion_data: Default::default(),
                     explosion_heap: Default::default(),
@@ -313,6 +318,7 @@ impl WorldManager {
                     world_num: 0,
                     materials: Default::default(),
                     is_storage_recent: Default::default(),
+                    stale_storage: Default::default(),
                     explosion_pointer: Default::default(),
                     explosion_data: Default::default(),
                     explosion_heap: Default::default(),
@@ -654,6 +660,7 @@ impl WorldManager {
         self.inbound_model.reset();
         self.outbound_model.reset();
         self.chunk_storage.clear();
+        self.stale_storage.clear();
         self.authority_map.clear();
         self.chunk_last_update.clear();
         self.chunk_state.clear();
@@ -684,16 +691,20 @@ impl WorldManager {
 
     fn emit_got_authority(&mut self, chunk: ChunkCoord, source: OmniPeerId, priority: u8) {
         let auth = self.authority_map.get(&chunk);
+        // A stale copy counts as no copy: handing it out would overwrite the requester's terrain,
+        // which is newer when it was listening to the authority that left.
+        let has_storage =
+            self.chunk_storage.contains_key(&chunk) && !self.stale_storage.contains(&chunk);
         let chunk_data = if auth
             .map(|a| a.0 != source) //TODO doesn't work
-            .unwrap_or(self.chunk_storage.contains_key(&chunk))
+            .unwrap_or(has_storage)
         {
             if self.explosion_pointer.contains_key(&chunk) {
                 self.cut_through_world_explosion_chunk(chunk);
             }
             self.chunk_storage.get(&chunk).cloned()
         } else if self.explosion_pointer.contains_key(&chunk) {
-            if !self.chunk_storage.contains_key(&chunk) {
+            if !has_storage {
                 self.emit_msg(
                     Destination::Peer(source),
                     WorldNetMessage::GetChunk { chunk, priority },
@@ -872,6 +883,7 @@ impl WorldManager {
                 if let Some(chunk_data) = chunk_data {
                     let _ = self.tx.send((chunk, chunk_data.clone()));
                     self.chunk_storage.insert(chunk, chunk_data);
+                    self.stale_storage.remove(&chunk);
                     if let Some(p) = priority {
                         self.cut_through_world_explosion_chunk(chunk);
                         self.emit_got_authority(chunk, source, p)
@@ -904,6 +916,7 @@ impl WorldManager {
                 if let Some(chunk_data) = chunk_data {
                     let _ = self.tx.send((chunk, chunk_data.clone()));
                     self.chunk_storage.insert(chunk, chunk_data);
+                    self.stale_storage.remove(&chunk);
                     self.emit_msg(
                         Destination::Broadcast,
                         WorldNetMessage::ListenAuthorityRelinquished { chunk },
@@ -1220,6 +1233,8 @@ impl WorldManager {
             if peer.0 == source {
                 info!("Removing authority from disconnected peer: {chunk:?}");
                 pending_messages.push(WorldNetMessage::ListenAuthorityRelinquished { chunk });
+                // Whatever we stored for it predates the terrain the departed authority made.
+                self.stale_storage.insert(chunk);
             }
         }
         self.authority_map.retain(|_, peer| peer.0 != source);
@@ -3403,4 +3418,69 @@ fn test_cut_perf() {
         total += timer.elapsed().as_micros();
     }
     println!("total micros: {}", total / iters);
+}
+
+#[cfg(test)]
+#[test]
+#[serial]
+fn grant_after_authority_left_keeps_the_requesters_copy() {
+    let (mut world, _, _, _, _) =
+        WorldManager::new(true, OmniPeerId(0), SaveState::new("/tmp/ew_tmp_save"));
+    let chunk = ChunkCoord(3, 3);
+    let departed = OmniPeerId(5);
+    let listener = OmniPeerId(6);
+    let world_num = world.world_num;
+    world.chunk_storage.insert(chunk, ChunkData::new(1));
+    world.authority_map.insert(chunk, (departed, 0));
+
+    world.handle_peer_left(departed);
+    world.get_emitted_msgs();
+    world.handle_msg(
+        listener,
+        WorldNetMessage::RequestAuthority {
+            chunk,
+            priority: 0,
+            can_wait: false,
+        },
+    );
+    let granted_data = |msgs: Vec<MessageRequest<WorldNetMessage>>| {
+        msgs.into_iter().find_map(|m| match m.msg {
+            WorldNetMessage::GotAuthority { chunk_data, .. }
+                if m.dst == Destination::Peer(listener) =>
+            {
+                Some(chunk_data.is_some())
+            }
+            _ => None,
+        })
+    };
+    // The stored copy is older than what the listener has, so it is not handed out.
+    assert_eq!(granted_data(world.get_emitted_msgs()), Some(false));
+
+    // The new authority stores its own copy; from then on the store is current again.
+    world.handle_msg(
+        listener,
+        WorldNetMessage::UpdateStorage {
+            chunk,
+            chunk_data: Some(ChunkData::new(2)),
+            world_num,
+            priority: None,
+        },
+    );
+    world.handle_msg(
+        listener,
+        WorldNetMessage::RelinquishAuthority {
+            chunk,
+            chunk_data: None,
+            world_num,
+        },
+    );
+    world.handle_msg(
+        listener,
+        WorldNetMessage::RequestAuthority {
+            chunk,
+            priority: 0,
+            can_wait: false,
+        },
+    );
+    assert_eq!(granted_data(world.get_emitted_msgs()), Some(true));
 }
