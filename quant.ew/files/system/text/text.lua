@@ -123,8 +123,8 @@ local function renderChat()
     local startIdx = currentMessageIndex
     local endIdx = math.min(#chatMessages, startIdx + maxVisibleLines - 1)
 
-    local minaColorThreshold = math.floor(ModSettingGet("quant.ew.textcolor") or 0)
-    local minaAltColorThreshold = math.floor(ModSettingGet("quant.ew.textaltcolor") or 255)
+    local minaColorThreshold = math.floor(util.setting("quant.ew.textcolor") or 0)
+    local minaAltColorThreshold = math.floor(util.setting("quant.ew.textaltcolor") or 255)
     local color = 0
     local colorAlt = 0
 
@@ -211,10 +211,10 @@ rpc.opts_everywhere()
 rpc.opts_reliable()
 function rpc.text(msg, color, colorAlt, tx, ty)
     local x, y = GameGetCameraPos()
-    local r = tonumber(ModSettingGet("quant.ew.text_range") or 0) or 0
+    local r = tonumber(util.setting("quant.ew.text_range") or 0) or 0
     local dx = x - tx
     local dy = y - ty
-    if not ModSettingGet("quant.ew.notext") and (r == 0 or dx * dx + dy * dy <= r * r) then
+    if not util.setting("quant.ew.notext") and (r == 0 or dx * dx + dy * dy <= r * r) then
         GamePrint(ctx.rpc_player_data.name .. ": " .. msg)
         saveMessage(ctx.rpc_player_data.name, msg, color, colorAlt)
 
@@ -274,7 +274,7 @@ local counterB
 
 function module.on_world_update()
     local gui_started = false
-    if not ModSettingGet("quant.ew.nochathint") then
+    if not util.setting("quant.ew.nochathint") then
         if unread_messages_counter > 0 then --prevents hint from appearing all the time (can be annoying) and just appear when there is some unread message
             GuiStartFrame(gui)
             gui_started = true
@@ -282,7 +282,7 @@ function module.on_world_update()
         end
     end
 
-    if InputIsKeyJustDown(tonumber(ModSettingGet("quant.ew.text") or 40)) then
+    if InputIsKeyJustDown(tonumber(util.setting("quant.ew.text") or 40)) then
         if ctx.is_texting == true then
             local non_white = false
             for i = 1, string.len(text) do
@@ -302,7 +302,7 @@ function module.on_world_update()
     end
 
     if
-        ctx.is_texting == true and (InputIsKeyJustDown(tonumber(ModSettingGet("quant.ew.stoptext") or 76)))
+        ctx.is_texting == true and (InputIsKeyJustDown(tonumber(util.setting("quant.ew.stoptext") or 76)))
         or ctx.is_paused
         or ctx.is_wand_pickup
     then
