@@ -18,10 +18,6 @@ local module = {}
 
 local no_shoot_time = 100
 
-local throw_water = false
-
-local changed_held = false
-
 local bad_mats = {
     "magic_liquid_random_polymorph",
     "magic_liquid_polymorph",
@@ -198,8 +194,6 @@ local function is_potion_of_type(item, type)
     return matching >= other and matching ~= 0
 end
 
-local do_kick
-
 local function combine_tables(a, b)
     if b == nil then
         return a
@@ -248,7 +242,7 @@ local function find_new_wand()
     if children == nil then
         table.insert(state.empty_wands, state.attack_wand)
         state.attack_wand, kick_mode = find_usable_wand()
-        changed_held = true
+        state.changed_held = true
     else
         local bad_mod = false
         local is_any_not_empty = false
@@ -265,7 +259,7 @@ local function find_new_wand()
             then
                 table.insert(list_for_target(state.bad_wands), state.attack_wand)
                 state.attack_wand = find_usable_wand()
-                changed_held = true
+                state.changed_held = true
                 return
             end
             local sprites = EntityGetComponentIncludingDisabled(child, "SpriteComponent")
@@ -310,7 +304,7 @@ local function find_new_wand()
             else
                 state.attack_wand, kick_mode = find_usable_wand()
             end
-            changed_held = true
+            state.changed_held = true
         end
     end
     if kick_mode then
@@ -470,13 +464,13 @@ local function aim_at(world_x, world_y)
         set_aim(0, 312, 0, 1)
         ComponentSetValue2(state.control_component, "mMousePosition", world_x, world_y)
         return
-    elseif state.water_potion ~= nil and not throw_water then
+    elseif state.water_potion ~= nil and not state.throw_water then
         set_aim(0, -312, 0, -1)
         ComponentSetValue2(state.control_component, "mMousePosition", world_x, world_y)
         return
     end
 
-    if state.bad_potion ~= nil or throw_water then
+    if state.bad_potion ~= nil or state.throw_water then
         arc_potion(world_x, world_y)
     else
         local ch_x, ch_y = hand_pos()
@@ -508,8 +502,6 @@ local function press(button, down, was_down)
     end
 end
 
-local throw = false
-
 local function fire_wand(enable)
     if state.is_pheremoned ~= -120 then
         if state.is_pheremoned >= ComponentGetValue2(state.damage_model, "mLastDamageFrame") then
@@ -523,15 +515,15 @@ local function fire_wand(enable)
             state.is_pheremoned = 0
         end
     end
-    if state.bad_potion ~= nil or state.good_potion ~= nil or throw_water then
+    if state.bad_potion ~= nil or state.good_potion ~= nil or state.throw_water then
         ComponentSetValue2(state.control_component, "mButtonDownFire", false)
         ComponentSetValue2(state.control_component, "mButtonDownFire2", false)
         if state.dont_throw then
             return
         end
-        press("RightClick", true, throw)
-        press("Throw", true, throw)
-        throw = true
+        press("RightClick", true, state.throw)
+        press("Throw", true, state.throw)
+        state.throw = true
     else
         if state.water_potion ~= nil then
             aim_at(0, 0)
@@ -544,7 +536,7 @@ local function fire_wand(enable)
         if enable then
             ComponentSetValue2(state.control_component, "mButtonLastFrameFire", GameGetFrameNum())
         end
-        throw = false
+        state.throw = false
         state.was_firing_wand = enable
     end
 end
@@ -660,6 +652,24 @@ local function init_state()
         stay_away = {}, --tries to stay 64 pixels away from these set of points
 
         herd_id = ComponentGetValue2(genome, "herd_id"),
+
+        -- Held item and firing.
+        changed_held = false,
+        throw_water = false,
+        throw = false,
+        kick_wait = 0,
+        target_has_ambrosia = false,
+        target_is_polied = false,
+
+        -- Movement memory.
+        stop_y = false,
+        swap_side = false,
+        give_space = 100,
+        on_right = false,
+        rest = false,
+        move = -1,
+        material_gas = -1,
+        stick = false,
     }
     EntityAddComponent2(ctx.my_player.entity, "LuaComponent", {
         script_damage_received = "mods/quant.ew/files/system/notplayer_ai/damage_tracker.lua",
@@ -692,36 +702,20 @@ local function choose_wand_actions()
         fire_wand(
             not state.last_did_hit
                 and state.init_timer > no_shoot_time
-                and not changed_held
+                and not state.changed_held
                 and (
                     state.teleport_wand == nil
                     or state.teleport_wand ~= state.attack_wand
                     or state.last_length > 100 * 100
                 )
         )
-        if changed_held then
-            changed_held = false
+        if state.changed_held then
+            state.changed_held = false
         end
         return
     end
     fire_wand(false)
 end
-
-local stop_y = false
-
-local swap_side = false
-
-local give_space = 100
-
-local on_right = false
-
-local rest = false
-
-local move = -1
-
-local material_gas = -1
-
-local stick = false
 
 local function steer_left(left)
     state.control_a = left
@@ -743,12 +737,12 @@ end
 
 -- Keep more distance from the target: start from the current distance, then grow by 10.
 local function widen_space(dist)
-    if give_space == 100 then
-        give_space = math.abs(dist)
+    if state.give_space == 100 then
+        state.give_space = math.abs(dist)
     else
-        give_space = give_space + 10
+        state.give_space = state.give_space + 10
     end
-    swap_side = false
+    state.swap_side = false
 end
 
 -- Avoid a point for one minute.
@@ -758,11 +752,11 @@ end
 
 -- While a timed move is active, fly and steer; once it runs out, clear it.
 local function continue_move(left)
-    if move > GameGetFrameNum() then
+    if state.move > GameGetFrameNum() then
         state.control_w = true
         steer_left(left)
     else
-        move = -1
+        state.move = -1
     end
 end
 
@@ -789,34 +783,34 @@ local function choose_movement()
         state.control_d = false
         state.control_w = false
         state.control_s = false
-        stop_y = false
-        swap_side = false
-        on_right = false
+        state.stop_y = false
+        state.swap_side = false
+        state.on_right = false
         local start = (state.dtype == 32 or state.init_timer < no_shoot_time)
             and ComponentGetValue2(state.damage_model, "mLiquidCount") ~= 0
         state.dtype = 0
-        if start or move > GameGetFrameNum() then
+        if start or state.move > GameGetFrameNum() then
             if start then
-                move = GameGetFrameNum() + 120
+                state.move = GameGetFrameNum() + 120
             end
             state.control_w = true
             local did_hit_4, _, _ = RaytracePlatforms(my_x, my_y, my_x - 128, my_y)
-            if not did_hit_4 or stick then
-                stick = true
+            if not did_hit_4 or state.stick then
+                state.stick = true
                 state.control_a = true
             else
                 state.control_d = true
             end
         else
-            move = -1
+            state.move = -1
         end
 
         seek_air(air, fly)
         return
     end
     if state.attack_foot then
-        stop_y = false
-        rest = false
+        state.stop_y = false
+        state.rest = false
     end
     local t_x, t_y = EntityGetTransform(state.target)
     local dist = my_x - t_x
@@ -829,20 +823,20 @@ local function choose_movement()
         and not state.last_did_hit
     then
         state.attack_wand = state.teleport_wand
-        changed_held = true
+        state.changed_held = true
     end
-    local LIM = give_space
-    if swap_side and (on_right ~= (my_x > t_x) or GameGetFrameNum() % 300 == 299) then
-        swap_side = false
-        give_space = 100
+    local LIM = state.give_space
+    if state.swap_side and (state.on_right ~= (my_x > t_x) or GameGetFrameNum() % 300 == 299) then
+        state.swap_side = false
+        state.give_space = 100
     end
-    if swap_side then
+    if state.swap_side then
         LIM = 0
-        give_space = 100
+        state.give_space = 100
     end
     local is_froze = is_frozen(state.target)
     if is_froze or state.kick_mode then
-        give_space = 4
+        state.give_space = 4
     end
     if dist > 0 then
         state.control_a = dist > LIM
@@ -851,20 +845,20 @@ local function choose_movement()
         state.control_d = -dist > LIM
         state.control_a = not state.control_d
     end
-    if not stop_y and ((state.last_did_hit and t_y < my_y + 80) or t_y < my_y) and (GameGetFrameNum() % 300) < 200 then
+    if not state.stop_y and ((state.last_did_hit and t_y < my_y + 80) or t_y < my_y) and (GameGetFrameNum() % 300) < 200 then
         state.control_w = true
         local did_hit, _, _ = RaytracePlatforms(my_x, my_y, my_x, my_y - 12)
         if did_hit then
             state.control_w = false
-            stop_y = true
+            state.stop_y = true
             did_hit_down, _, _ = RaytracePlatforms(my_x, my_y, my_x, my_y + 12)
             if did_hit_down then
                 widen_space(dist)
             end
         end
     else
-        if stop_y and (GameGetFrameNum() % 300) > 200 then
-            stop_y = false
+        if state.stop_y and (GameGetFrameNum() % 300) > 200 then
+            state.stop_y = false
         end
         state.control_w = (GameGetFrameNum() % 60) > 45
     end
@@ -873,36 +867,36 @@ local function choose_movement()
         local did_hit_1, _, _ = RaytracePlatforms(my_x, my_y, t_x, my_y)
         local did_hit_2, _, _ = RaytracePlatforms(t_x, my_y, t_x, t_y)
         if did_hit_1 and not did_hit_2 then
-            swap_side = true
-            on_right = my_x > t_x
+            state.swap_side = true
+            state.on_right = my_x > t_x
         end
     end
 
     local did_hit_1, _, _ = RaytracePlatforms(my_x, my_y, my_x + 16, my_y)
     local did_hit_2, _, _ = RaytracePlatforms(my_x, my_y, my_x - 16, my_y)
-    if (dist > 0 and dist > give_space and did_hit_2) or (dist < 0 and -dist > give_space and did_hit_1) then
+    if (dist > 0 and dist > state.give_space and did_hit_2) or (dist < 0 and -dist > state.give_space and did_hit_1) then
         widen_space(dist)
-    elseif give_space > 200 then
+    elseif state.give_space > 200 then
         local did_hit_3, _, _ = RaytracePlatforms(my_x, my_y, my_x + 100, my_y)
         local did_hit_4, _, _ = RaytracePlatforms(my_x, my_y, my_x - 100, my_y)
         if (dist > 0 and not did_hit_3) or (dist < 0 and not did_hit_4) then
-            swap_side = true
+            state.swap_side = true
         end
     end
     if (did_hit_1 and my_x > t_x) or (did_hit_2 and my_x < t_x) then
-        swap_side = true
-        on_right = my_x > t_x
+        state.swap_side = true
+        state.on_right = my_x > t_x
     end
 
     if fly < 0.2 and GameGetFrameNum() % 300 > 250 then
-        rest = true
-        give_space = give_space + 10
-        swap_side = false
+        state.rest = true
+        state.give_space = state.give_space + 10
+        state.swap_side = false
     end
-    if rest and GameGetFrameNum() % 300 == 60 then
-        rest = false
+    if state.rest and GameGetFrameNum() % 300 == 60 then
+        state.rest = false
     end
-    if rest or stop_y then
+    if state.rest or state.stop_y then
         state.control_w = false
     end
     if state.bathe then
@@ -910,10 +904,10 @@ local function choose_movement()
         state.control_d = false
     end
     if GameGetFrameNum() % 20 == 0 and not state.last_did_hit then
-        if give_space > 50 then
-            give_space = give_space - 10
+        if state.give_space > 50 then
+            state.give_space = state.give_space - 10
         else
-            give_space = 100
+            state.give_space = 100
         end
     end
 
@@ -939,7 +933,7 @@ local function choose_movement()
     end
 
     if ComponentGetValue2(state.damage_model, "mLiquidCount") == 0 then
-        if state.dtype == 32 or material_gas > GameGetFrameNum() then
+        if state.dtype == 32 or state.material_gas > GameGetFrameNum() then
             local did_hit_down_10, _, _ = RaytracePlatforms(my_x, my_y, my_x, my_y + 10)
             if did_hit_down_10 then
                 local did_hit_3, _, _ = RaytracePlatforms(my_x, my_y, my_x + 100, my_y)
@@ -950,21 +944,21 @@ local function choose_movement()
                 end
             else
                 avoid_point(my_x, my_y - 8)
-                material_gas = GameGetFrameNum() + 30
+                state.material_gas = GameGetFrameNum() + 30
                 if (dist > 0 and did_hit_2) or (dist < 0 and did_hit_1) then
-                    give_space = give_space + 10
+                    state.give_space = state.give_space + 10
                 else
-                    swap_side = true
+                    state.swap_side = true
                 end
                 state.control_w = false
             end
         else
-            material_gas = -1
+            state.material_gas = -1
             continue_move(my_x > t_x)
         end
     elseif state.dtype == 32 or state.init_timer < no_shoot_time then
         avoid_point(my_x, my_y + 8)
-        move = GameGetFrameNum() + 120
+        state.move = GameGetFrameNum() + 120
         state.control_w = true
         steer_left(my_x > t_x)
     else
@@ -1105,9 +1099,9 @@ end
 
 local function drop_water_potion()
     state.water_potion = nil
-    throw_water = false
+    state.throw_water = false
     state.bathe = false
-    changed_held = true
+    state.changed_held = true
 end
 
 -- Hold `item`. If `field` (a state key such as "bad_potion") is empty, record the item there.
@@ -1116,7 +1110,7 @@ local function hold_item(item, field)
     np.SetActiveHeldEntity(ctx.my_player.entity, item, false, false)
     if field ~= nil and state[field] == nil then
         state[field] = item
-        changed_held = true
+        state.changed_held = true
     end
 end
 
@@ -1155,14 +1149,14 @@ local function hold_something()
         table.remove(state.bad_potions, i)
         state.bad_potion = nil
         state.stop_potion = true
-        changed_held = true
+        state.changed_held = true
     end
     if state.good_potion ~= nil and (holding == nil or holding ~= state.good_potion) then
         table.remove(state.good_potions, 1)
         state.good_potion = nil
         state.stop_potion = true
         state.bathe = true
-        changed_held = true
+        state.changed_held = true
     end
     local douse = needs_douse(ctx.my_player.entity)
     local target_is_ambrosia = has_ambrosia(state.target) and not state.last_did_hit
@@ -1177,7 +1171,7 @@ local function hold_something()
         and (
             ((state.init_timer >= no_shoot_time and not state.last_did_hit) or not douse)
             or (holding == nil or holding ~= state.water_potion)
-            or (throw_water and not target_is_ambrosia)
+            or (state.throw_water and not target_is_ambrosia)
         )
     then
         drop_water_potion()
@@ -1253,8 +1247,8 @@ local function hold_something()
 
     if (has_water_potion or state.water_potion ~= nil) and state.water_potions[1] ~= nil then
         hold_item(state.water_potions[1], "water_potion")
-        throw_water = target_is_ambrosia
-        if throw_water then
+        state.throw_water = target_is_ambrosia
+        if state.throw_water then
             state.had_potion = true
         end
         state.bathe = not target_is_ambrosia
@@ -1273,13 +1267,9 @@ local function hold_something()
     end
     local holding2 = ComponentGetValue2(inventory, "mActualActiveItem")
     if holding ~= holding2 then
-        changed_held = true
+        state.changed_held = true
     end
 end
-
-local target_has_ambrosia = false
-
-local target_is_polied = false
 
 local function better_player(length, did_hit, new_has_ambrosia, new_target_is_polied)
     return (
@@ -1288,8 +1278,8 @@ local function better_player(length, did_hit, new_has_ambrosia, new_target_is_po
             not did_hit
             and (
                 (state.last_length > length or state.last_did_hit)
-                or (new_target_is_polied and not target_is_polied)
-                or (not new_has_ambrosia and target_has_ambrosia)
+                or (new_target_is_polied and not state.target_is_polied)
+                or (not new_has_ambrosia and state.target_has_ambrosia)
             )
         )
     )
@@ -1299,8 +1289,8 @@ local function clear_target()
     state.target = nil
     state.last_length = nil
     state.last_did_hit = true
-    target_has_ambrosia = false
-    target_is_polied = false
+    state.target_has_ambrosia = false
+    state.target_is_polied = false
 end
 
 local function find_target()
@@ -1339,8 +1329,8 @@ local function find_target()
             end
         end
         state.last_did_hit = did_hit
-        target_has_ambrosia = has_ambrosia(state.target)
-        target_is_polied = EntityHasTag(state.target, "polymorphed")
+        state.target_has_ambrosia = has_ambrosia(state.target)
+        state.target_is_polied = EntityHasTag(state.target, "polymorphed")
     end
 
     for _, potential_target in ipairs(potential_targets) do
@@ -1377,8 +1367,8 @@ local function find_target()
             if success and (not IsInvisible(potential_target) or not did_hit) then
                 state.last_length = length
                 state.last_did_hit = did_hit
-                target_has_ambrosia = new_has_ambrosia
-                target_is_polied = new_target_is_polied
+                state.target_has_ambrosia = new_has_ambrosia
+                state.target_is_polied = new_target_is_polied
                 state.target = potential_target
             end
             ::continue::
@@ -1409,8 +1399,8 @@ local function find_target()
                     state.last_did_hit = false
                     state.target = id
                     state.last_length = length
-                    target_is_polied = false
-                    target_has_ambrosia = false
+                    state.target_is_polied = false
+                    state.target_has_ambrosia = false
                 end
             end
         end
@@ -1443,7 +1433,7 @@ local function cycle_wands()
                     state.bad_wands[state.target or 1] = {}
                     state.attack_wand = wandfinder.find_attack_wand(state.empty_wands)
                 end
-                changed_held = true
+                state.changed_held = true
                 state.target_hp = { -1, -1 }
             end
         else
@@ -1516,8 +1506,6 @@ local function stay_away_from()
     end
 end
 
-local kick_wait = 0
-
 local function update()
     local var =
         EntityGetFirstComponentIncludingDisabled(ctx.my_player.entity, "VariableStorageComponent", "ew_damage_tracker")
@@ -1540,15 +1528,15 @@ local function update()
 
     find_target()
 
-    do_kick = state.last_length ~= nil and state.last_length < 100
+    local do_kick = state.last_length ~= nil and state.last_length < 100
 
     hold_something()
 
     if state.is_pheremoned == -120 and has_pheremoned(ctx.my_player.entity) then
         state.is_pheremoned = GameGetFrameNum()
     end
-    if do_kick and kick_wait + 24 < GameGetFrameNum() then
-        kick_wait = GameGetFrameNum()
+    if do_kick and state.kick_wait + 24 < GameGetFrameNum() then
+        state.kick_wait = GameGetFrameNum()
         press("Kick", true)
     else
         press("Kick", false)
