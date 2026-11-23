@@ -280,7 +280,10 @@ function tether.on_world_update()
         end
         if
             (ctx.proxy_opt.perma_death or ctx.proxy_opt.no_notplayer)
-            and (not ctx.my_player.status.is_alive or not host_playerdata.is_alive)
+            and (
+                not ctx.my_player.status.is_alive
+                or (host_playerdata.status ~= nil and not host_playerdata.status.is_alive)
+            )
         then
             return
         end

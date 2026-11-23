@@ -41,7 +41,11 @@ local function heart_pickup(heart)
         max_hp = max_hp + max_hp_increase[1] * multiplier
         local adjust_cap = max_hp_increase[2]
         if adjust_cap then
-            util.set_ent_health_cap(max_hp)
+            -- Same rule as vanilla heart_fullhp_temple.lua: a set cap (> 0) never stays below max hp.
+            local cap = util.get_ent_health_cap(ctx.my_player.entity)
+            if cap > 0 then
+                util.set_ent_health_cap(ctx.my_player.entity, math.max(max_hp, cap))
+            end
         end
     end
 

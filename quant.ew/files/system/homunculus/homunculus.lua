@@ -73,41 +73,41 @@ local function get_entities(entity)
 end
 function rpc.send_positions(ho, lu, gh, f)
     local h, l, g = get_entities(ctx.rpc_player_data.entity)
-    if #ho ~= 0 then
-        for i, child in ipairs(h) do
-            if ho[i] == nil then
-                EntityKill(child)
-            else
-                EntitySetTransform(child, ho[i][1], ho[i][2])
-            end
-        end
-        for i = 1, #ho - #h do
-            local n = EntityLoad("data/entities/misc/homunculus.xml", ho[#h + i][1], ho[#h + i][2])
-            util.make_ephemerial(n)
-            EntityAddChild(ctx.rpc_player_data.entity, n)
+    -- Homunculi and lukki minions on a puppet are spawned here, so an empty list means the owner
+    -- has none left and the copies must go.
+    for i, child in ipairs(h) do
+        if ho[i] == nil then
+            EntityKill(child)
+        else
+            EntitySetTransform(child, ho[i][1], ho[i][2])
         end
     end
-    if #lu ~= 0 then
-        for i, child in ipairs(l) do
-            if lu[i] == nil then
-                EntityKill(child)
-            else
-                util.set_phys_info(child, lu[i][3], ctx.rpc_player_data.fps)
-            end
-        end
-        for i = 1, #lu - #l do
-            local n = EntityLoad("data/entities/misc/perks/lukki_minion.xml", lu[#l + i][1], lu[#l + i][2])
-            util.set_phys_info(n, lu[i][3], ctx.rpc_player_data.fps)
-            EntityAddComponent(n, "VariableStorageComponent", {
-                name = "owner_id",
-                value_int = ctx.rpc_player_data.entity,
-            })
-            EntityRemoveComponent(n, EntityGetFirstComponent(n, "LuaComponent"))
-            EntityAddTag(n, "perk_entity")
-            util.make_ephemerial(n)
-            add_lukki(ctx.rpc_player_data.entity, n)
+    for i = 1, #ho - #h do
+        local n = EntityLoad("data/entities/misc/homunculus.xml", ho[#h + i][1], ho[#h + i][2])
+        util.make_ephemerial(n)
+        EntityAddChild(ctx.rpc_player_data.entity, n)
+    end
+    for i, child in ipairs(l) do
+        if lu[i] == nil then
+            EntityKill(child)
+        else
+            util.set_phys_info(child, lu[i][3], ctx.rpc_player_data.fps)
         end
     end
+    for i = 1, #lu - #l do
+        local n = EntityLoad("data/entities/misc/perks/lukki_minion.xml", lu[#l + i][1], lu[#l + i][2])
+        util.set_phys_info(n, lu[#l + i][3], ctx.rpc_player_data.fps)
+        EntityAddComponent(n, "VariableStorageComponent", {
+            name = "owner_id",
+            value_int = ctx.rpc_player_data.entity,
+        })
+        EntityRemoveComponent(n, EntityGetFirstComponent(n, "LuaComponent"))
+        EntityAddTag(n, "perk_entity")
+        util.make_ephemerial(n)
+        add_lukki(ctx.rpc_player_data.entity, n)
+    end
+    -- Ghosts on a puppet come from its own synced perks, and the owner skips ghosts without
+    -- ew_ghost_rnd, so an empty ghost list is not a reason to kill them.
     if #gh ~= 0 then
         for i, child in ipairs(g) do
             if gh[i] == nil then
@@ -134,6 +134,9 @@ function rpc.send_positions(ho, lu, gh, f)
         end
     end
 end
+local EMPTY_SENDS = 30
+local empty_sends_left = 0
+
 function homunculus.on_world_update()
     local h, l, g = get_entities(ctx.my_player.entity)
     local ho, lu, gh = {}, {}, {}
@@ -154,6 +157,12 @@ function homunculus.on_world_update()
         end
     end
     if #ho ~= 0 or #lu ~= 0 or #gh ~= 0 then
+        empty_sends_left = EMPTY_SENDS
+        rpc.send_positions(ho, lu, gh, GameGetFrameNum())
+    elseif empty_sends_left > 0 then
+        -- Tell peers a few times that the last minion is gone, so their copies are removed even if
+        -- one message is lost; then go quiet.
+        empty_sends_left = empty_sends_left - 1
         rpc.send_positions(ho, lu, gh, GameGetFrameNum())
     end
 end

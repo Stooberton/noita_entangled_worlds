@@ -67,8 +67,6 @@ function rpc.send_tele(body_gid, n, extent, aimangle, bodyangle, distance, mindi
         else
             ComponentSetValue2(com, "mState", 0)
         end
-    else
-        ComponentSetValue2(com, "mState", 0)
     end
 end
 
