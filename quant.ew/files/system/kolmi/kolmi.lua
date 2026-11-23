@@ -164,11 +164,12 @@ local function start_fight(kolmi, reference)
 end
 
 -- Kolmi's owner is the only peer whose Kolmi really fights; entity sync starts
--- every other copy once the owner reports the fight has begun. Checked every
--- frame rather than once when the pickup arrives, so a Kolmi that changes owner
--- before its fight starts is started by the new owner instead.
+-- every other copy once the owner reports the fight has begun. Checked
+-- repeatedly rather than once when the pickup arrives, so a Kolmi that changes
+-- owner before its fight starts is started by the new owner instead. Every
+-- fifth frame is enough, and the scans below are not cheap.
 function module.on_world_update()
-    if not GameHasFlagRun("ew_sampo_picked") then
+    if GameGetFrameNum() % 5 ~= 0 or not GameHasFlagRun("ew_sampo_picked") then
         return
     end
     -- The lava pieces are placed relative to the arena's reference point.

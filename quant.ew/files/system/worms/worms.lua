@@ -19,11 +19,26 @@ local function get_closest_alive(x, y)
     return min_ent
 end
 
+-- Enemies that have none of the components below. An entity never gets one later, and almost every
+-- enemy is like this, so each of them is looked at once, not three lookups every 10 frames.
+local irrelevant = {}
+
 function worms.on_world_update()
-    if GameGetFrameNum() % 10 ~= 0 then
+    local frame = GameGetFrameNum()
+    if frame % 10 ~= 0 then
         return
     end
+    if frame % 600 == 0 then
+        for ent in pairs(irrelevant) do
+            if not EntityGetIsAlive(ent) then
+                irrelevant[ent] = nil
+            end
+        end
+    end
     for _, ent in ipairs(EntityGetWithTag("enemy") or {}) do
+        if irrelevant[ent] then
+            goto continue
+        end
         local dragon = EntityGetFirstComponentIncludingDisabled(ent, "BossDragonComponent")
         if dragon ~= nil then
             local x, y = EntityGetTransform(ent)
@@ -47,9 +62,12 @@ function worms.on_world_update()
                     if min_ent ~= nil then
                         ComponentSetValue2(ghost, "mTargetEntityId", min_ent)
                     end
+                elseif worm == nil then
+                    irrelevant[ent] = true
                 end
             end
         end
+        ::continue::
     end
 end
 
