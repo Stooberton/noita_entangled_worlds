@@ -1,5 +1,5 @@
 local body = dofile_once("mods/quant.ew/files/system/notplayer_ai/body.lua")
-local wandfinder = dofile_once("mods/quant.ew/files/system/notplayer_ai/wandfinder.lua")
+local combat = dofile_once("mods/quant.ew/files/system/notplayer_ai/combat.lua")
 local tether = dofile_once("mods/quant.ew/files/system/player_tether/player_tether.lua")
 local spectate = dofile_once("mods/quant.ew/files/system/spectate/spectate.lua")
 
@@ -9,344 +9,11 @@ local spectate = dofile_once("mods/quant.ew/files/system/spectate/spectate.lua")
 
 --TODO lukki legs prob need time to init before being killed from load in
 
-local MAX_RADIUS = 128 * 5
-
-local INVIS_RANGE = 30
-
 local state
 
 local module = {}
 
 local no_shoot_time = body.NO_SHOOT_TIME
-
-local ignore_spell = {
-    "ANTIHEAL",
-    "BLACK_HOLE",
-    "BLACK_HOLE_DEATH_TRIGGER",
-    "POWERDIGGER",
-    "DIGGER",
-    "PIPE_BOMB",
-    "PIPE_BOMB_DEATH_TRIGGER",
-    "GRENADE_LARGE",
-    "CRUMBLING_EARTH",
-    "HEAL_BULLET",
-    "FISH",
-    "TELEPORT_PROJECTILE_CLOSER",
-    "TELEPORT_PROJECTILE_STATIC",
-    "SWAPPER_PROJECTILE",
-    "TELEPORT_PROJECTILE",
-    "TELEPORT_PROJECTILE_SHORT",
-    "WHITE_HOLE",
-    "CESSATION",
-    "ADD_TRIGGER",
-    "ADD_TIMER",
-    "ADD_DEATH_TRIGGER",
-    "DIVIDE_2",
-    "DIVIDE_3",
-    "DIVIDE_4",
-    "DIVIDE_10",
-    "GAMMA",
-    "MU",
-    "ALPHA",
-    "OMEGA",
-    "PHI",
-    "SIGMA",
-    "TAU",
-    "SUMMON_PORTAL",
-    "DUPLICATE",
-    "IF_PROJECTILE",
-    "IF_HP",
-    "IF_ENEMY",
-    "IF_HALF",
-    "IF_ELSE",
-    "IF_END",
-    "ALL_SPELLS",
-    "SUMMON_ROCK",
-    "SUMMON_EGG",
-    "SUMMON_HOLLOW_EGG",
-    "PEBBLE",
-    "COMMON_GRUB",
-    "TORCH",
-    "TORCH_ELECTRIC",
-}
-
-local function combine_tables(a, b)
-    if b == nil then
-        return a
-    end
-    local c = {}
-    for _, v in ipairs(a) do
-        table.insert(c, v)
-    end
-    for _, v in ipairs(b) do
-        table.insert(c, v)
-    end
-    return c
-end
-
-local function find_teleport_wand()
-    for _, ent in ipairs(wandfinder.get_all_wands({}) or {}) do
-        for _, child in pairs(EntityGetAllChildren(ent) or {}) do
-            local spell = EntityGetFirstComponentIncludingDisabled(child, "ItemActionComponent")
-            local spell_name = ComponentGetValue2(spell, "action_id")
-            if spell_name == "TELEPORT_PROJECTILE" or spell_name == "TELEPORT_PROJECTILE_SHORT" then
-                return ent
-            end
-        end
-    end
-end
-
--- The list in `lists` (bad_wands or good_wands) for the current target, created if missing.
-local function list_for_target(lists)
-    local key = state.target or 1
-    local list = lists[key]
-    if list == nil then
-        list = {}
-        lists[key] = list
-    end
-    return list
-end
-
--- The best wand that is neither empty nor known to be bad against the current target.
-local function find_usable_wand()
-    return wandfinder.find_attack_wand(combine_tables(state.emptyWands, state.badWands[state.target or 1]))
-end
-
-local function find_new_wand()
-    local children = EntityGetAllChildren(state.attackWand)
-    local kick_mode
-    if children == nil then
-        table.insert(state.emptyWands, state.attackWand)
-        state.attackWand, kick_mode = find_usable_wand()
-        state.changedHeld = true
-    else
-        local bad_mod = false
-        local is_any_not_empty = false
-        for _, child in pairs(children or {}) do
-            local is_proj = false
-            local is_bad_proj = false
-            if
-                not state.isElectricImmune
-                and ComponentGetValue2(state.damageModel, "mLiquidCount") > 10
-                and (
-                    EntityGetFirstComponent(child, "ElectricChargeComponent") ~= nil
-                    or EntityGetFirstComponent(child, "ElectricitySourceComponent") ~= nil
-                )
-            then
-                table.insert(list_for_target(state.badWands), state.attackWand)
-                state.attackWand = find_usable_wand()
-                state.changedHeld = true
-                return
-            end
-            local sprites = EntityGetComponentIncludingDisabled(child, "SpriteComponent")
-            for _, sprite in pairs(sprites) do
-                local image = ComponentGetValue2(sprite, "image_file")
-                if
-                    image == "data/ui_gfx/inventory/item_bg_projectile.png"
-                    or image == "data/ui_gfx/inventory/item_bg_other.png"
-                then
-                    is_proj = true
-                    break
-                elseif
-                    image == "data/ui_gfx/inventory/item_bg_material.png"
-                    or image == "data/ui_gfx/inventory/item_bg_static_projectile.png"
-                then
-                    is_bad_proj = true
-                    break
-                end
-            end
-            if (is_proj or is_bad_proj) and bad_mod then
-                bad_mod = false
-                goto continue
-            end
-            local spell = EntityGetFirstComponentIncludingDisabled(child, "ItemActionComponent")
-            local spell_name = ComponentGetValue2(spell, "action_id")
-            if spell_name == "NOLLA" or spell_name == "ZERO_DAMAGE" then
-                bad_mod = true
-                goto continue
-            end
-            local dont_use = table.contains(ignore_spell, spell_name)
-            local item = EntityGetFirstComponentIncludingDisabled(child, "ItemComponent")
-            if ComponentGetValue2(item, "uses_remaining") ~= 0 and is_proj and not dont_use then
-                is_any_not_empty = true
-                break
-            end
-            ::continue::
-        end
-        if not is_any_not_empty then
-            table.insert(state.emptyWands, state.attackWand)
-            if state.attackWand == state.teleportWand then
-                state.attackWand, kick_mode = wandfinder.find_attack_wand(state.emptyWands)
-            else
-                state.attackWand, kick_mode = find_usable_wand()
-            end
-            state.changedHeld = true
-        end
-    end
-    if kick_mode then
-        state.kickMode = true
-        state.attackWand = state.teleportWand
-    end
-end
-
--- Where to aim at an entity: its hitbox center, or its position if it has no hitbox.
-local function target_center(entity)
-    local x, y = EntityGetFirstHitboxCenter(entity)
-    if x == nil then
-        x, y = EntityGetTransform(entity)
-    end
-    return x, y
-end
-
-local function set_aim(dx, dy, nx, ny)
-    ComponentSetValue2(state.controlComponent, "mAimingVector", dx, dy)
-    ComponentSetValue2(state.controlComponent, "mAimingVectorNormalized", nx, ny)
-end
-
--- Vertical offsets to try, in order, when the straight line to a target is blocked.
-local AIM_OFFSETS = { 0, -7, 7 }
-
-local function set_aim_offset(offset)
-    state.aimUp = offset < 0
-    state.aimDown = offset > 0
-end
-
-local function arc_potion(world_x, world_y)
-    local ch_x, ch_y = body.HandPos()
-    local dx, dy = world_x - ch_x, world_y - ch_y
-
-    ComponentSetValue2(state.controlComponent, "mMousePosition", world_x, world_y)
-    local v = 180
-    local g = 156
-    dy = -dy
-    local is_behind = dx < 0
-    if is_behind then
-        dx = -dx
-    end
-    local lhs = v * v / (g * dx)
-    local interior = v * v * v * v - g * g * dx * dx - 2 * g * dy * v * v
-    if interior < 0 then
-        state.dontThrow = true
-        state.badPotion = nil
-        state.stopPotion = true
-        return
-    end
-    local rhs = math.sqrt(interior) / (g * dx)
-    local theta1 = lhs + rhs
-    local theta2 = lhs - rhs
-    local theta
-    if dy < 0 then
-        if theta1 > theta2 then
-            theta = theta2
-        else
-            theta = theta1
-        end
-    else
-        if theta1 > theta2 then
-            theta = theta1
-        else
-            theta = theta2
-        end
-    end
-    local cos = 1 / math.sqrt(theta * theta + 1)
-    local sin = theta * cos
-    if theta > theta1 or theta > theta2 then
-        local t = v * sin / g
-        local x = v * t * cos
-        local y = v * t * sin - g * t * t / 2
-        if is_behind then
-            x = -x
-        end
-        local did_hit_1, _, _ = RaytracePlatforms(ch_x, ch_y, ch_x + x, ch_y + y)
-        local did_hit_2, _, _ = RaytracePlatforms(ch_x + x, ch_y + y, world_x, world_y)
-        if did_hit_1 or did_hit_2 then
-            if theta == theta1 then
-                theta = theta2
-            else
-                theta = theta1
-            end
-            cos = 1 / math.sqrt(theta * theta + 1)
-            sin = theta * cos
-        end
-    end
-    if is_behind then
-        cos = -cos
-    end
-    set_aim(cos * 312, -sin * 312, cos, -sin)
-end
-
-local function aim_at(world_x, world_y)
-    if state.goodPotion ~= nil then
-        set_aim(0, 312, 0, 1)
-        ComponentSetValue2(state.controlComponent, "mMousePosition", world_x, world_y)
-        return
-    elseif state.waterPotion ~= nil and not state.throwWater then
-        set_aim(0, -312, 0, -1)
-        ComponentSetValue2(state.controlComponent, "mMousePosition", world_x, world_y)
-        return
-    end
-
-    if state.badPotion ~= nil or state.throwWater then
-        arc_potion(world_x, world_y)
-    else
-        local ch_x, ch_y = body.HandPos()
-        local dx, dy = world_x - ch_x, world_y - ch_y
-
-        local dist = math.min(math.sqrt(dx * dx + dy * dy), 320)
-        local t = math.atan2(dy, dx)
-
-        dx = dist * math.cos(t)
-        dy = dist * math.sin(t)
-
-        ComponentSetValue2(state.controlComponent, "mAimingVector", dx, dy)
-
-        ComponentSetValue2(state.controlComponent, "mMousePosition", ch_x + dx, ch_y + dy)
-
-        if dist > 0 then
-            -- ComponentSetValue2(state.control_component, "mAimingVectorNonZeroLatest", dx, dy)
-            ComponentSetValue2(state.controlComponent, "mAimingVectorNormalized", dx / dist, dy / dist)
-        end
-    end
-end
-
-local function fire_wand(enable)
-    if state.isPheromoned ~= -120 then
-        if state.isPheromoned >= ComponentGetValue2(state.damageModel, "mLastDamageFrame") then
-            if body.IsCharmed(ctx.my_player.entity) then
-                enable = false
-            else
-                state.isPheromoned = -120
-            end
-        else
-            EntityRemoveStainStatusEffect(ctx.my_player.entity, "CHARM")
-            state.isPheromoned = 0
-        end
-    end
-    if state.badPotion ~= nil or state.goodPotion ~= nil or state.throwWater then
-        ComponentSetValue2(state.controlComponent, "mButtonDownFire", false)
-        ComponentSetValue2(state.controlComponent, "mButtonDownFire2", false)
-        if state.dontThrow then
-            return
-        end
-        body.Press(state, "RightClick", true, state.throw)
-        body.Press(state, "Throw", true, state.throw)
-        state.throw = true
-    else
-        if state.waterPotion ~= nil then
-            aim_at(0, 0)
-            enable = true
-        end
-        body.Press(state, "RightClick", false)
-        body.Press(state, "Throw", false)
-        body.Press(state, "Fire", enable, state.wasFiringWand)
-        ComponentSetValue2(state.controlComponent, "mButtonDownFire2", enable)
-        if enable then
-            ComponentSetValue2(state.controlComponent, "mButtonLastFrameFire", GameGetFrameNum())
-        end
-        state.throw = false
-        state.wasFiringWand = enable
-    end
-end
 
 local function init_state()
     EntityAddTag(ctx.my_player.entity, "teleportable")
@@ -399,20 +66,6 @@ local function init_state()
         damageModel = damage_model,
         isElectricImmune = has_electric,
 
-        dontThrow = true,
-        kickMode = false,
-
-        attackWand = wandfinder.find_attack_wand({}),
-        teleportWand = find_teleport_wand(),
-        emptyWands = {},
-        badWands = {},
-        goodWands = {},
-
-        isPheromoned = -120,
-        aimUp = false,
-        aimDown = false,
-
-        wasFiringWand = false,
         wasA = false,
         wasS = false,
         wasW = false,
@@ -428,13 +81,6 @@ local function init_state()
 
         damageType = 0,
 
-        target = nil,
-        targetHp = { -1, -1 },
-
-        lastLength = nil,
-
-        lastDidHit = true,
-
         ignore = {}, --moving projectiles
 
         stationaryCheck = {}, --projectiles that may be stationary
@@ -442,12 +88,6 @@ local function init_state()
         stayAway = {}, --tries to stay 64 pixels away from these set of points
 
         herdId = ComponentGetValue2(genome, "herd_id"),
-
-        -- Firing.
-        throw = false,
-        kickWait = 0,
-        targetHasAmbrosia = false,
-        targetIsPolied = false,
 
         -- Movement memory.
         stopY = false,
@@ -460,6 +100,7 @@ local function init_state()
         stick = false,
     }
     body.Init(state)
+    combat.Init(state)
     EntityAddComponent2(ctx.my_player.entity, "LuaComponent", {
         script_damage_received = "mods/quant.ew/files/system/notplayer_ai/damage_tracker.lua",
     })
@@ -468,42 +109,6 @@ local function init_state()
         name = "ew_damage_tracker",
         value_int = 0,
     })
-end
-
-local function is_suitable_target(entity)
-    return EntityGetIsAlive(entity) and not EntityHasTag(entity, "ew_notplayer") and EntityHasTag(entity, "mortal")
-end
-
-local function choose_wand_actions()
-    if
-        (state.attackWand ~= nil or state.badPotion ~= nil)
-        and state.target ~= nil
-        and EntityGetIsAlive(state.target)
-    then
-        local t_x, t_y = target_center(state.target)
-        if state.aimUp then
-            t_y = t_y - 7
-        elseif state.aimDown then
-            t_y = t_y + 7
-        end
-        state.dontThrow = false
-        aim_at(t_x, t_y)
-        fire_wand(
-            not state.lastDidHit
-                and state.initTimer > no_shoot_time
-                and not state.changedHeld
-                and (
-                    state.teleportWand == nil
-                    or state.teleportWand ~= state.attackWand
-                    or state.lastLength > 100 * 100
-                )
-        )
-        if state.changedHeld then
-            state.changedHeld = false
-        end
-        return
-    end
-    fire_wand(false)
 end
 
 local function steer_left(left)
@@ -863,7 +468,7 @@ local function teleport_to_next_hm()
         end
         if peer_id == ctx.my_id then
             my_area_num = tether.position_to_area_number(x, y, true)
-        elseif is_suitable_target(player) then
+        elseif combat.IsSuitableTarget(player) then
             local area_num = tether.position_to_area_number(x, y)
             if area_num < others_area_num then
                 others_area_num = area_num
@@ -883,195 +488,6 @@ local function teleport_outside_cursed()
     local how_far_right = (x - (BiomeMapGetSize() * 256)) % (BiomeMapGetSize() * 512)
     if how_far_right <= 512 or how_far_right >= (BiomeMapGetSize() * 512) - 512 then
         teleport(14074, -820)
-    end
-end
-
--- Wand choices made each frame just before the body decides what to hold.
-local function update_wands()
-    if state.initTimer == 10 then
-        state.attackWand = wandfinder.find_attack_wand({ state.attackWand })
-    end
-    if state.initTimer == 40 then
-        state.attackWand = wandfinder.find_attack_wand({})
-    end
-    if GameGetFrameNum() % 20 == 5 then
-        find_new_wand()
-    end
-end
-
-local function better_player(length, did_hit, new_has_ambrosia, new_target_is_polied)
-    return (
-        state.lastLength == nil
-        or (
-            not did_hit
-            and (
-                (state.lastLength > length or state.lastDidHit)
-                or (new_target_is_polied and not state.targetIsPolied)
-                or (not new_has_ambrosia and state.targetHasAmbrosia)
-            )
-        )
-    )
-end
-
-local function clear_target()
-    state.target = nil
-    state.lastLength = nil
-    state.lastDidHit = true
-    state.targetHasAmbrosia = false
-    state.targetIsPolied = false
-end
-
-local function find_target()
-    local ch_x, ch_y = EntityGetTransform(ctx.my_player.entity)
-    local potential_targets = EntityGetInRadiusWithTag(ch_x, ch_y, MAX_RADIUS, "ew_client") or {}
-    local x, y = body.HandPos()
-
-    if state.target ~= nil then
-        local x1, y1 = EntityGetTransform(state.target)
-        if x1 == nil then
-            clear_target()
-        else
-            local dx = x - x1
-            local dy = y - y1
-            state.lastLength = dx * dx + dy * dy
-            if
-                not is_suitable_target(state.target)
-                or (state.lastLength > (MAX_RADIUS + 128) * (MAX_RADIUS + 128))
-                or (IsInvisible(state.target) and state.lastLength > (INVIS_RANGE + 32) * (INVIS_RANGE + 32))
-            then
-                clear_target()
-            end
-        end
-    end
-    if state.target ~= nil then
-        local t_x, t_y = target_center(state.target)
-        state.aimUp = false
-        state.aimDown = false
-        -- Aim at the first offset with a clear line; did_hit stays true only if all are blocked.
-        local did_hit
-        for _, offset in ipairs(AIM_OFFSETS) do
-            did_hit = RaytracePlatforms(x, y, t_x, t_y + offset)
-            if not did_hit then
-                set_aim_offset(offset)
-                break
-            end
-        end
-        state.lastDidHit = did_hit
-        state.targetHasAmbrosia = body.HasAmbrosia(state.target)
-        state.targetIsPolied = EntityHasTag(state.target, "polymorphed")
-    end
-
-    for _, potential_target in ipairs(potential_targets) do
-        if is_suitable_target(potential_target) then
-            local t_x, t_y = target_center(potential_target)
-            local dx = x - t_x
-            local dy = y - t_y
-            local length = dx * dx + dy * dy
-            if
-                (IsInvisible(potential_target) and length > INVIS_RANGE * INVIS_RANGE)
-                or state.target == potential_target
-            then
-                goto continue
-            end
-            local new_has_ambrosia = body.HasAmbrosia(potential_target)
-            local new_target_is_polied = EntityHasTag(state.target, "polymorphed")
-            -- Take the first offset that makes this a better target. A clear line that
-            -- isn't better stops the search, a blocked one tries the next offset.
-            local did_hit
-            local success = false
-            for n, offset in ipairs(AIM_OFFSETS) do
-                local hit = RaytracePlatforms(x, y, t_x, t_y + offset)
-                if n == 1 then
-                    did_hit = hit
-                end
-                if better_player(length, hit, new_has_ambrosia, new_target_is_polied) then
-                    success = true
-                    set_aim_offset(offset)
-                    break
-                elseif not hit then
-                    break
-                end
-            end
-            if success and (not IsInvisible(potential_target) or not did_hit) then
-                state.lastLength = length
-                state.lastDidHit = did_hit
-                state.targetHasAmbrosia = new_has_ambrosia
-                state.targetIsPolied = new_target_is_polied
-                state.target = potential_target
-            end
-            ::continue::
-        end
-    end
-    if state.lastDidHit then
-        local root_id = ctx.my_player.entity
-        local pos_x, pos_y = EntityGetTransform(root_id)
-        for _, id in pairs(EntityGetInRadiusWithTag(pos_x, pos_y, 256, "mortal")) do
-            if
-                EntityGetFilename(id) ~= "data/entities/misc/invisibility_last_known_player_position.xml"
-                and EntityGetComponent(id, "GenomeDataComponent") ~= nil
-                and EntityGetComponent(root_id, "GenomeDataComponent") ~= nil
-                and EntityGetHerdRelation(root_id, id) < 40
-                and EntityGetFilename(id) ~= "data/entities/misc/perks/lukki_minion.xml"
-                and not EntityHasTag(id, "ew_notplayer")
-            then
-                local t_x, t_y = EntityGetTransform(id)
-                local did_hit, _, _ = RaytracePlatforms(x, y, t_x, t_y)
-                local dx = x - t_x
-                local dy = y - t_y
-                local length = dx * dx + dy * dy
-                if
-                    not did_hit
-                    and (state.lastDidHit or length < state.lastLength)
-                    and not (IsInvisible(id) and length > INVIS_RANGE * INVIS_RANGE)
-                then
-                    state.lastDidHit = false
-                    state.target = id
-                    state.lastLength = length
-                    state.targetIsPolied = false
-                    state.targetHasAmbrosia = false
-                end
-            end
-        end
-    end
-end
-
-local function cycle_wands()
-    if
-        state.target ~= nil
-        and state.waterPotion == nil
-        and state.goodPotion == nil
-        and state.badPotion == nil
-        and not state.lastDidHit
-        and state.initTimer > no_shoot_time
-    then
-        local hp = util.get_ent_health(state.target)
-        local good_wands = list_for_target(state.goodWands)
-        if state.targetHp[1] == hp then
-            local f = state.targetHp[2] + 64
-            if table.contains(good_wands, state.attackWand) then
-                f = f + 256
-            end
-            if GameGetFrameNum() == f then
-                local bad_wands = list_for_target(state.badWands)
-                if not table.contains(bad_wands, state.attackWand) then
-                    table.insert(bad_wands, state.attackWand)
-                end
-                state.attackWand = find_usable_wand()
-                if state.attackWand == nil then
-                    state.badWands[state.target or 1] = {}
-                    state.attackWand = wandfinder.find_attack_wand(state.emptyWands)
-                end
-                state.changedHeld = true
-                state.targetHp = { -1, -1 }
-            end
-        else
-            if state.targetHp[1] ~= -1 and not table.contains(good_wands, state.attackWand) then
-                table.insert(good_wands, state.attackWand)
-            end
-            state.targetHp = { hp, GameGetFrameNum() }
-        end
-    else
-        state.targetHp = { -1, -1 }
     end
 end
 
@@ -1154,23 +570,14 @@ local function update()
 
     state.initTimer = state.initTimer + 1
 
-    find_target()
+    combat.FindTarget(state)
 
-    local do_kick = state.lastLength ~= nil and state.lastLength < 100
-
-    update_wands()
+    combat.UpdateWands(state)
     body.HoldSomething(state)
 
-    if state.isPheromoned == -120 and body.IsCharmed(ctx.my_player.entity) then
-        state.isPheromoned = GameGetFrameNum()
-    end
-    if do_kick and state.kickWait + 24 < GameGetFrameNum() then
-        state.kickWait = GameGetFrameNum()
-        body.Press(state, "Kick", true)
-    else
-        body.Press(state, "Kick", false)
-    end
-    choose_wand_actions()
+    combat.NoticeCharm(state)
+    combat.Kick(state)
+    combat.ChooseWandActions(state)
     choose_movement()
 
     body.Press(state, "Left", state.controlA, state.wasA)
@@ -1194,7 +601,7 @@ local function update()
     end
     EntityRemoveIngestionStatusEffect(ctx.my_player.entity, "CHARM")
 
-    cycle_wands()
+    combat.CycleWands(state)
 
     stay_away_from()
 
