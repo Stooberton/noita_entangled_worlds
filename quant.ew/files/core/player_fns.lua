@@ -62,6 +62,10 @@ typedef struct E {
     float mana;
     int special_seed;
     int player_action_rng;
+    float aim_x;
+    float aim_y;
+    float aimNormal_x;
+    float aimNormal_y;
 } FireWand;
 #pragma pack(pop)
 ]])
@@ -719,6 +723,14 @@ function player_fns.make_fire_data(special_seed, player_data, mana)
 
     if wand ~= nil then
         local x, y, r = EntityGetTransform(wand)
+        -- The aim of the frame that fired. player_update is unreliable and can carry the aim of
+        -- another frame, so a flick shot would leave the puppet's copy in another direction.
+        local aim_x, aim_y, aimNormal_x, aimNormal_y = 0, 0, 0, 0
+        local controls = EntityGetFirstComponentIncludingDisabled(player, "ControlsComponent")
+        if controls ~= nil then
+            aim_x, aim_y = ComponentGetValue2(controls, "mAimingVector")
+            aimNormal_x, aimNormal_y = ComponentGetValue2(controls, "mAimingVectorNormalized")
+        end
         local c = FireWand({
             x = x,
             y = y,
@@ -726,6 +738,10 @@ function player_fns.make_fire_data(special_seed, player_data, mana)
             mana = mana,
             special_seed = tonumber(special_seed),
             player_action_rng = tonumber(GlobalsGetValue("ew_player_action_rng", "0")),
+            aim_x = aim_x,
+            aim_y = aim_y,
+            aimNormal_x = aimNormal_x,
+            aimNormal_y = aimNormal_y,
         })
         GlobalsSetValue("ew_player_action_rng", "0")
         local rng_init = player_data.projectile_rng_init

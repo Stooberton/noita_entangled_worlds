@@ -210,8 +210,15 @@ function net_handling.mod.fire(peer_id, fire_data)
                 EntityHasTag(mActiveItem, "card_action")
                 or (ability ~= nil and ComponentGetValue2(ability, "use_gun_script"))
             then
-                local aimNormal_x, aimNormal_y = ComponentGetValue2(controlsComp, "mAimingVectorNormalized")
-                local aim_x, aim_y = ComponentGetValue2(controlsComp, "mAimingVector")
+                -- Cast with the aim of the frame that fired, carried in the message. Keep the aim from
+                -- the last player_update and put it back after the cast.
+                local prev_aimNormal_x, prev_aimNormal_y =
+                    ComponentGetValue2(controlsComp, "mAimingVectorNormalized")
+                local prev_aim_x, prev_aim_y = ComponentGetValue2(controlsComp, "mAimingVector")
+                local aimNormal_x, aimNormal_y = message.aimNormal_x, message.aimNormal_y
+                local aim_x, aim_y = message.aim_x, message.aim_y
+                ComponentSetValue2(controlsComp, "mAimingVectorNormalized", aimNormal_x, aimNormal_y)
+                ComponentSetValue2(controlsComp, "mAimingVector", aim_x, aim_y)
                 local firing = ComponentGetValue2(controlsComp, "mButtonDownFire")
                 if message.mana ~= -1 then
                     ComponentSetValue2(ability, "mana", message.mana)
@@ -239,6 +246,8 @@ function net_handling.mod.fire(peer_id, fire_data)
                 util.set_ent_firing_blocked(entity, true)
 
                 ComponentSetValue2(controlsComp, "mButtonDownFire", firing)
+                ComponentSetValue2(controlsComp, "mAimingVectorNormalized", prev_aimNormal_x, prev_aimNormal_y)
+                ComponentSetValue2(controlsComp, "mAimingVector", prev_aim_x, prev_aim_y)
             end
         end
     end
