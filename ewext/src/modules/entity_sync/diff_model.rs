@@ -51,6 +51,8 @@ struct LocalDiffModelTracker {
     pending_death_notify: Vec<(EntityID, bool, WorldPos, String, Option<EntityID>)>,
     global_entities: FxHashSet<EntityID>,
     got_polied: FxHashSet<Gid>,
+    /// Facts about each tracked entity that are read once in a while, not every frame.
+    statics: FxHashMap<Lid, EntityStatics>,
 }
 
 pub(crate) struct LocalDiffModel {
@@ -344,6 +346,7 @@ impl Default for LocalDiffModel {
                 pending_authority: Vec::new(),
                 pending_localize: Vec::with_capacity(4),
                 pending_death_notify: Vec::with_capacity(4),
+                statics: Default::default(),
                 global_entities: Default::default(),
                 got_polied: Default::default(),
             },
@@ -411,6 +414,16 @@ impl LocalDiffModelTracker {
             self.temporary_untrack_item(ctx, gid, lid, &mut handle)?;
             return Ok(false);
         }
+
+        let frame = handle.frame_num();
+        let statics = match self.statics.get(&lid) {
+            Some(statics) if statics.is_fresh(frame) => *statics,
+            _ => {
+                let statics = EntityStatics::read(&handle, lid)?;
+                self.statics.insert(lid, statics);
+                statics
+            }
+        };
 
         let (x, y, r, sx, sy) = entity.transform()?;
         let should_send_position = if let Some(com) =
@@ -491,16 +504,20 @@ impl LocalDiffModelTracker {
                     .try_get_first_component::<LuaComponent>(Some("disabled".into()))?
                     .is_some());
 
-        info.limbs = entity
-            .children(None)
-            .filter_map(|ent| {
-                if let Ok(limb) = ent.get_first_component::<IKLimbComponent>(None) {
-                    limb.end_position().ok()
-                } else {
-                    None
-                }
-            })
-            .collect();
+        info.limbs = if statics.has_limbs {
+            entity
+                .children(None)
+                .filter_map(|ent| {
+                    if let Ok(limb) = ent.get_first_component::<IKLimbComponent>(None) {
+                        limb.end_position().ok()
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         if let Some(worm) =
             handle.try_get_first_component::<BossDragonComponent>(ComponentTag::None)
@@ -620,18 +637,7 @@ impl LocalDiffModelTracker {
                 handle.get_current_stains()?
             };
 
-        let mut any = false;
-        for ai in handle
-            .iter_all_components_of_type_including_disabled::<AIAttackComponent>(ComponentTag::None)
-        {
-            any = any || ai.attack_ranged_aim_rotation_enabled()?;
-        }
-        for ai in handle
-            .iter_all_components_of_type_including_disabled::<AnimalAIComponent>(ComponentTag::None)
-        {
-            any = any || ai.attack_ranged_aim_rotation_enabled()?;
-        }
-        if any {
+        if statics.aim_rotation {
             if let Some(ai) = handle
                 .try_get_first_component_including_disabled::<AnimalAIComponent>(ComponentTag::None)
             {
@@ -652,10 +658,9 @@ impl LocalDiffModelTracker {
                     }
                 })
                 .collect();
-            if let Some(ai) =
-                handle.try_get_first_component::<AnimalAIComponent>(ComponentTag::None)
-                && ai.attack_ranged_use_laser_sight()?
-                && !ai.is_static_turret()?
+            if statics.laser
+                && let Some(ai) =
+                    handle.try_get_first_component::<AnimalAIComponent>(ComponentTag::None)
             {
                 info.laser = if let Some(target) = ai.m_greatest_prey()? {
                     if ![15, 16].contains(&ai.ai_state()?) {
@@ -1296,6 +1301,13 @@ impl LocalDiffModel {
         sprite_animations: &mut SpriteAnimations,
     ) -> eyre::Result<(Vec<(WorldPos, SpawnOnce)>, usize)> {
         self.update_buffer.clear();
+        // Entries of entities that were untracked since are of no use; drop them now and then.
+        if entity_manager.frame_num() % 600 == 0 {
+            let tracked = &self.tracker.tracked;
+            self.tracker
+                .statics
+                .retain(|lid, _| tracked.contains_left(lid));
+        }
         // Before any update_entity call below can report one of them picked up.
         self.upload_new_items(ctx)?;
         let (cam_x, cam_y) = entity_manager.camera_pos();
@@ -1704,6 +1716,58 @@ fn moved_beyond(current: (f32, f32), last: (f32, f32), deadband: f32) -> bool {
 fn is_wand_ghost_file(filename: &str) -> bool {
     filename.starts_with("data/entities/animals/wand_ghost")
         || filename == "data/entities/projectiles/deck/wand_ghost_player.xml"
+}
+
+/// Facts about an entity that its XML fixes, or that change rarely, and that cost a Lua call each
+/// to read: whether its attacks rotate with the aim, whether it uses a laser sight, whether it has
+/// limbs. Reading them for every entity on every frame was a third of the owner's calls. They are
+/// only used to skip work when the answer is "none", so a wrong guess costs at most a second of a
+/// missing detail, and they are read again every `STATICS_REFRESH_FRAMES` frames.
+#[derive(Clone, Copy)]
+struct EntityStatics {
+    /// Frame of the last read, moved back by a different amount for each entity so that the
+    /// refreshes do not all fall on one frame.
+    refreshed: i32,
+    aim_rotation: bool,
+    laser: bool,
+    has_limbs: bool,
+}
+
+const STATICS_REFRESH_FRAMES: i32 = 60;
+
+impl EntityStatics {
+    fn read(handle: &EntityHandle, lid: Lid) -> eyre::Result<Self> {
+        let entity = handle.entity();
+        let mut aim_rotation = false;
+        for ai in handle
+            .iter_all_components_of_type_including_disabled::<AIAttackComponent>(ComponentTag::None)
+        {
+            aim_rotation = aim_rotation || ai.attack_ranged_aim_rotation_enabled()?;
+        }
+        for ai in handle
+            .iter_all_components_of_type_including_disabled::<AnimalAIComponent>(ComponentTag::None)
+        {
+            aim_rotation = aim_rotation || ai.attack_ranged_aim_rotation_enabled()?;
+        }
+        let laser = match handle.try_get_first_component::<AnimalAIComponent>(ComponentTag::None) {
+            Some(ai) => ai.attack_ranged_use_laser_sight()? && !ai.is_static_turret()?,
+            None => false,
+        };
+        let has_limbs = entity
+            .children(None)
+            .any(|ent| ent.get_first_component::<IKLimbComponent>(None).is_ok());
+        Ok(Self {
+            refreshed: handle.frame_num() - (lid.0 % STATICS_REFRESH_FRAMES as u32) as i32,
+            aim_rotation,
+            laser,
+            has_limbs,
+        })
+    }
+
+    fn is_fresh(&self, frame: i32) -> bool {
+        // An age below zero means the frame counter went back, a new world: read again.
+        (0..STATICS_REFRESH_FRAMES).contains(&frame.wrapping_sub(self.refreshed))
+    }
 }
 
 /// What to do with a tracked entity that the game no longer has.
@@ -3248,7 +3312,22 @@ fn sun(handle: &mut EntityHandle, counter: u8) -> eyre::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GoneAction, RemoteDiffModel, gone_action, moved_beyond};
+    use super::{EntityStatics, GoneAction, RemoteDiffModel, gone_action, moved_beyond};
+
+    #[test]
+    fn statics_are_read_again_after_the_refresh_interval() {
+        let statics = EntityStatics {
+            refreshed: 100,
+            aim_rotation: false,
+            laser: false,
+            has_limbs: false,
+        };
+        assert!(statics.is_fresh(100));
+        assert!(statics.is_fresh(159));
+        assert!(!statics.is_fresh(160));
+        // The frame counter went back: read again.
+        assert!(!statics.is_fresh(5));
+    }
 
     #[test]
     fn moved_beyond_uses_the_deadband_on_each_axis() {
