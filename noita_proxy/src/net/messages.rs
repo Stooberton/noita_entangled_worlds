@@ -16,13 +16,24 @@ pub(crate) struct MessageRequest<T> {
 pub(crate) enum NetMsg {
     Welcome,
     RequestMods,
-    Mods { mods: Vec<String> },
+    Mods {
+        mods: Vec<String>,
+    },
     EndRun,
     Kick,
-    PeerDisconnected { id: OmniPeerId },
-    StartGame { settings: GameSettings, init: bool },
-    ModRaw { data: Vec<u8> },
-    ModCompressed { data: Vec<u8> },
+    PeerDisconnected {
+        id: OmniPeerId,
+    },
+    StartGame {
+        settings: GameSettings,
+        init: bool,
+    },
+    ModRaw {
+        data: Vec<u8>,
+    },
+    ModCompressed {
+        data: Vec<u8>,
+    },
     WorldMessage(WorldNetMessage),
     PlayerColor(PlayerPngDesc, bool, Option<OmniPeerId>, String),
     RemoteMsg(shared::RemoteMessage),
@@ -38,6 +49,14 @@ pub(crate) enum NetMsg {
     AudioData(Vec<Vec<u8>>, bool, i32, i32, f32),
     MapData(FxHashMap<ChunkCoord, ChunkData>),
     MatData(FxHashMap<u16, u32>),
+    /// One piece of a message that is too large for a single send, see `net::fragment`. `data` is
+    /// a piece of that message's wire bytes; `id` ties the pieces of one message together.
+    Fragment {
+        id: u64,
+        index: u32,
+        total: u32,
+        data: Vec<u8>,
+    },
 }
 
 impl From<MessageRequest<WorldNetMessage>> for MessageRequest<NetMsg> {
