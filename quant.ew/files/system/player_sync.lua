@@ -165,6 +165,7 @@ local function update_fps()
     fps_last_update_time = current_time
 end
 
+rpc.opts_reliable()
 function rpc.update_fps(fps)
     ewext.set_player_fps(ctx.rpc_peer_id, fps)
     ctx.rpc_player_data.fps = fps

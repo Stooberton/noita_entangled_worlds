@@ -2,6 +2,10 @@ local rpc = net.new_rpc_namespace()
 local tele = {}
 local who_has_tele = {}
 local is_holding
+-- Frame of each peer's last end_tele. send_tele is unreliable, so a late copy can arrive after
+-- the reliable end_tele; without this it would start the hold again on the puppet.
+local tele_ended_at = {}
+local TELE_END_GUARD_FRAMES = 10
 
 rpc.opts_reliable()
 function rpc.end_tele()
@@ -15,10 +19,14 @@ function rpc.end_tele()
             break
         end
     end
+    tele_ended_at[ctx.rpc_peer_id] = GameGetFrameNum()
 end
 
-rpc.opts_reliable()
 function rpc.send_tele(body_gid, n, extent, aimangle, bodyangle, distance, mindistance)
+    local ended_at = tele_ended_at[ctx.rpc_peer_id]
+    if ended_at ~= nil and GameGetFrameNum() - ended_at < TELE_END_GUARD_FRAMES then
+        return
+    end
     local com = EntityGetFirstComponent(ctx.rpc_player_data.entity, "TelekinesisComponent")
     if com ~= nil then
         local ent = ewext.find_by_gid(body_gid)

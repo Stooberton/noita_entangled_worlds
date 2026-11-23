@@ -71,7 +71,6 @@ local function get_entities(entity)
     end
     return homunculy, get_lukki(entity), ghost
 end
-rpc.opts_reliable()
 function rpc.send_positions(ho, lu, gh, f)
     local h, l, g = get_entities(ctx.rpc_player_data.entity)
     if #ho ~= 0 then
