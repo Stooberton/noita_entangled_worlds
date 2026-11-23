@@ -23,7 +23,9 @@ local function hide_perk(perk_id)
     perk_data.not_in_default_perk_pool = true
 end
 
-patch_perk("EXTRA_HP", false, function(entity_perk_item, entity_who_picked)
+-- The original function is skipped: it raises the entity's own max hp and hp, which the host
+-- would read as one more heal of the shared pool on top of this one.
+patch_perk("EXTRA_HP", true, function(entity_perk_item, entity_who_picked)
     if EntityHasTag(entity_who_picked, "player_unit") then
         CrossCall("ew_perks_modify_max_hp", 1.5, true)
     end
