@@ -54,6 +54,7 @@ do -- MARK: Choosing Movement
 	-- press frames set TAKEOFF_PRESS_DELAY frames into the future.
 	local GROUND_CHECK_DEPTH  = 2
 	local TAKEOFF_PRESS_DELAY = 100
+	local TAKEOFF_BUTTONS     = { "Up", "Fly", "Left", "Right" }
 
 	-- With ambrosia it stops chasing once it has been active this long past NO_SHOOT_TIME.
 	local AMBROSIA_IDLE_DELAY = 4
@@ -145,7 +146,7 @@ do -- MARK: Choosing Movement
 		state.wasD     = true
 		state.wasW     = true
 
-		for _, button in ipairs({ "Up", "Fly", "Left", "Right" }) do
+		for _, button in ipairs(TAKEOFF_BUTTONS) do
 			ComponentSetValue2(state.controlComponent, "mButtonFrame" .. button, frame + TAKEOFF_PRESS_DELAY)
 		end
 	end
@@ -540,22 +541,31 @@ do -- MARK: Hazards
 	end
 
 	local function sampleProjectile(state, projectile)
-		if table.contains(state.ignore, projectile) then return end
+		if state.ignore[projectile] then return end
 
 		if isHarmless(state, projectile) then
-			table.insert(state.ignore, projectile)
+			state.ignore[projectile] = true
 
 			return
 		end
 
 		local x, y = EntityGetTransform(projectile)
-		state.stationaryCheck[projectile] = { x, y }
+		state.sampledX[projectile] = x
+		state.sampledY[projectile] = y
+	end
+
+	-- Remove every entry from a table.
+	local function clear(tbl)
+		for key in pairs(tbl) do
+			tbl[key] = nil
+		end
 	end
 
 	table.insert(initializers, function(state)
-		state.ignore          = {} -- projectiles and teleporters already looked at
-		state.stationaryCheck = {} -- projectile positions sampled to see whether they move
-		state.stayAway        = {} -- points to keep away from: { x, y, entity, expiry frame }
+		state.ignore   = {} -- set of projectiles and teleporters already looked at
+		state.sampledX = {} -- projectile x and y sampled to see whether the projectile moves,
+		state.sampledY = {} -- by projectile
+		state.stayAway = {} -- points to keep away from: { x, y, entity, expiry frame }
 	end)
 
 	-- Avoid projectiles that sit still (mines, black holes and the like) and teleporters.
@@ -570,18 +580,19 @@ do -- MARK: Hazards
 		elseif phase == PROJECTILE_RECHECK then
 			for _, projectile in ipairs(EntityGetInRadiusWithTag(x, y, HAZARD_RADIUS, "projectile")) do
 				local projX, projY = EntityGetTransform(projectile)
-				local sampled      = state.stationaryCheck[projectile]
+				local sampledX     = state.sampledX[projectile]
 
-				if sampled ~= nil then
-					table.insert(state.ignore, projectile)
+				if sampledX ~= nil then
+					state.ignore[projectile] = true
 
-					if sampled[1] == projX and sampled[2] == projY then
+					if sampledX == projX and state.sampledY[projectile] == projY then
 						table.insert(state.stayAway, { projX, projY, projectile })
 					end
 				end
 			end
 
-			state.stationaryCheck = {}
+			clear(state.sampledX)
+			clear(state.sampledY)
 		end
 
 		if GameGetFrameNum() % TELEPORTER_CYCLE ~= TELEPORTER_FRAME then return end
@@ -589,8 +600,8 @@ do -- MARK: Hazards
 		for _, entity in ipairs(EntityGetInRadius(x, y, HAZARD_RADIUS)) do
 			local isTeleporter = EntityGetFirstComponentIncludingDisabled(entity, "TeleportComponent") ~= nil
 
-			if isTeleporter and not table.contains(state.ignore, entity) then
-				table.insert(state.ignore, entity)
+			if isTeleporter and not state.ignore[entity] then
+				state.ignore[entity] = true
 
 				local entX, entY = EntityGetTransform(entity)
 				table.insert(state.stayAway, { entX, entY, entity })

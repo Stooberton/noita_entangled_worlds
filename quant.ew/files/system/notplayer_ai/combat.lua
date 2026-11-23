@@ -15,49 +15,63 @@ do -- MARK: Wand Finder
 		return ComponentGetValue2(ability, "use_gun_script") == true
 	end
 
-	-- Every wand the notplayer carries, except those in `exclude`.
-	local function getAllWands(exclude)
-		local wands = {}
+	-- Whether `item` is in either exclusion list. Both lists are optional.
+	local function isExcluded(item, exclude, alsoExclude)
+		if exclude ~= nil and table.contains(exclude, item) then return true end
 
-		for _, item in ipairs(GameGetAllInventoryItems(ctx.my_player.entity) or {}) do
-			if isWand(item) and not table.contains(exclude, item) then
-				table.insert(wands, item)
-			end
-		end
-
-		return wands
+		return alsoExclude ~= nil and table.contains(alsoExclude, item)
 	end
 
-	-- The wand outside `exclude` that the player shot with most. When every wand is excluded, a
-	-- random wand and true, which tells the caller it has run out of wands to try.
-	function combat.FindAttackWand(exclude)
-		local wands = getAllWands(exclude)
-
-		if #wands == 0 then
-			wands = getAllWands({})
-			if #wands == 0 then return nil, true end
-
-			return wands[Random(1, #wands)], true
-		end
-
-		local bestWand
+	-- The wand outside both exclusion lists (either may be nil) that the player shot with most,
+	-- and how many wands were outside the lists.
+	local function bestWand(exclude, alsoExclude)
+		local best
 		local bestCount = -1
+		local candidates = 0
 
-		for _, wand in ipairs(wands) do
-			local ability   = EntityGetFirstComponentIncludingDisabled(wand, "AbilityComponent")
-			local fireCount = ComponentGetValue2(ability, "stat_times_player_has_shot")
+		for _, item in ipairs(GameGetAllInventoryItems(ctx.my_player.entity) or body.EMPTY) do
+			if isWand(item) and not isExcluded(item, exclude, alsoExclude) then
+				local ability   = EntityGetFirstComponentIncludingDisabled(item, "AbilityComponent")
+				local fireCount = ComponentGetValue2(ability, "stat_times_player_has_shot")
 
-			if fireCount > bestCount then
-				bestWand  = wand
-				bestCount = fireCount
+				candidates = candidates + 1
+
+				if fireCount > bestCount then
+					best      = item
+					bestCount = fireCount
+				end
 			end
 		end
 
-		if bestWand == nil then
-			return wands[Random(1, #wands)]
+		return best, candidates
+	end
+
+	-- A random wand from the inventory.
+	local function randomWand()
+		local picked
+		local seen = 0
+
+		for _, item in ipairs(GameGetAllInventoryItems(ctx.my_player.entity) or body.EMPTY) do
+			if isWand(item) then
+				seen = seen + 1
+
+				if Random(1, seen) == 1 then
+					picked = item
+				end
+			end
 		end
 
-		return bestWand
+		return picked
+	end
+
+	-- The wand outside both exclusion lists (either may be nil) that the player shot with most.
+	-- When every wand is excluded, a random wand and true, which tells the caller it has run out of
+	-- wands to try. With no wand at all, nil and true.
+	function combat.FindAttackWand(exclude, alsoExclude)
+		local best, candidates = bestWand(exclude, alsoExclude)
+		if candidates > 0 then return best end
+
+		return randomWand(), true
 	end
 
 	local TELEPORT_SPELLS = {
@@ -66,19 +80,21 @@ do -- MARK: Wand Finder
 	}
 
 	local function findTeleportWand()
-		for _, wand in ipairs(getAllWands({})) do
-			for _, card in pairs(EntityGetAllChildren(wand) or {}) do
-				local action = EntityGetFirstComponentIncludingDisabled(card, "ItemActionComponent")
+		for _, wand in ipairs(GameGetAllInventoryItems(ctx.my_player.entity) or body.EMPTY) do
+			if isWand(wand) then
+				for _, card in ipairs(body.Children(wand)) do
+					local action = EntityGetFirstComponentIncludingDisabled(card, "ItemActionComponent")
 
-				if TELEPORT_SPELLS[ComponentGetValue2(action, "action_id")] then
-					return wand
+					if TELEPORT_SPELLS[ComponentGetValue2(action, "action_id")] then
+						return wand
+					end
 				end
 			end
 		end
 	end
 
 	table.insert(initializers, function(state)
-		state.attackWand   = combat.FindAttackWand({})
+		state.attackWand   = combat.FindAttackWand()
 		state.teleportWand = findTeleportWand()
 		state.emptyWands   = {}
 		state.badWands     = {}
@@ -89,59 +105,56 @@ end
 
 do -- MARK: Wand Choice
 	-- Spells that make a wand useless as an attack wand.
-	local IGNORE_SPELLS = {}
-	for _, name in ipairs({
-		"ANTIHEAL",
-		"BLACK_HOLE",
-		"BLACK_HOLE_DEATH_TRIGGER",
-		"POWERDIGGER",
-		"DIGGER",
-		"PIPE_BOMB",
-		"PIPE_BOMB_DEATH_TRIGGER",
-		"GRENADE_LARGE",
-		"CRUMBLING_EARTH",
-		"HEAL_BULLET",
-		"FISH",
-		"TELEPORT_PROJECTILE_CLOSER",
-		"TELEPORT_PROJECTILE_STATIC",
-		"SWAPPER_PROJECTILE",
-		"TELEPORT_PROJECTILE",
-		"TELEPORT_PROJECTILE_SHORT",
-		"WHITE_HOLE",
-		"CESSATION",
-		"ADD_TRIGGER",
-		"ADD_TIMER",
-		"ADD_DEATH_TRIGGER",
-		"DIVIDE_2",
-		"DIVIDE_3",
-		"DIVIDE_4",
-		"DIVIDE_10",
-		"GAMMA",
-		"MU",
-		"ALPHA",
-		"OMEGA",
-		"PHI",
-		"SIGMA",
-		"TAU",
-		"SUMMON_PORTAL",
-		"DUPLICATE",
-		"IF_PROJECTILE",
-		"IF_HP",
-		"IF_ENEMY",
-		"IF_HALF",
-		"IF_ELSE",
-		"IF_END",
-		"ALL_SPELLS",
-		"SUMMON_ROCK",
-		"SUMMON_EGG",
-		"SUMMON_HOLLOW_EGG",
-		"PEBBLE",
-		"COMMON_GRUB",
-		"TORCH",
-		"TORCH_ELECTRIC",
-	}) do
-		IGNORE_SPELLS[name] = true
-	end
+	local IGNORE_SPELLS = {
+		ANTIHEAL                   = true,
+		BLACK_HOLE                 = true,
+		BLACK_HOLE_DEATH_TRIGGER   = true,
+		POWERDIGGER                = true,
+		DIGGER                     = true,
+		PIPE_BOMB                  = true,
+		PIPE_BOMB_DEATH_TRIGGER    = true,
+		GRENADE_LARGE              = true,
+		CRUMBLING_EARTH            = true,
+		HEAL_BULLET                = true,
+		FISH                       = true,
+		TELEPORT_PROJECTILE_CLOSER = true,
+		TELEPORT_PROJECTILE_STATIC = true,
+		SWAPPER_PROJECTILE         = true,
+		TELEPORT_PROJECTILE        = true,
+		TELEPORT_PROJECTILE_SHORT  = true,
+		WHITE_HOLE                 = true,
+		CESSATION                  = true,
+		ADD_TRIGGER                = true,
+		ADD_TIMER                  = true,
+		ADD_DEATH_TRIGGER          = true,
+		DIVIDE_2                   = true,
+		DIVIDE_3                   = true,
+		DIVIDE_4                   = true,
+		DIVIDE_10                  = true,
+		GAMMA                      = true,
+		MU                         = true,
+		ALPHA                      = true,
+		OMEGA                      = true,
+		PHI                        = true,
+		SIGMA                      = true,
+		TAU                        = true,
+		SUMMON_PORTAL              = true,
+		DUPLICATE                  = true,
+		IF_PROJECTILE              = true,
+		IF_HP                      = true,
+		IF_ENEMY                   = true,
+		IF_HALF                    = true,
+		IF_ELSE                    = true,
+		IF_END                     = true,
+		ALL_SPELLS                 = true,
+		SUMMON_ROCK                = true,
+		SUMMON_EGG                 = true,
+		SUMMON_HOLLOW_EGG          = true,
+		PEBBLE                     = true,
+		COMMON_GRUB                = true,
+		TORCH                      = true,
+		TORCH_ELECTRIC             = true,
+	}
 
 	-- Modifiers that take the damage out of the projectile after them.
 	local NULLING_SPELLS = {
@@ -171,23 +184,12 @@ do -- MARK: Wand Choice
 	local WAND_CHECK_INTERVAL = 20
 	local WAND_CHECK_FRAME    = 5
 
+	-- targetHp and targetHpFrame while no target's hp is being watched.
+	local NO_HP = -1
+
 	-- initTimer values at which the first wand choice is made again.
 	local FIRST_RECHOOSE  = 10
 	local SECOND_RECHOOSE = 40
-
-	local function combineTables(a, b)
-		if b == nil then return a end
-
-		local combined = {}
-		for _, v in ipairs(a) do
-			table.insert(combined, v)
-		end
-		for _, v in ipairs(b) do
-			table.insert(combined, v)
-		end
-
-		return combined
-	end
 
 	-- The list in `lists` (badWands or goodWands) for the current target, created if missing.
 	local function listForTarget(state, lists)
@@ -203,9 +205,7 @@ do -- MARK: Wand Choice
 
 	-- The best wand that is neither empty nor known to be bad against the current target.
 	local function findUsableWand(state)
-		local exclude = combineTables(state.emptyWands, state.badWands[state.target or 1])
-
-		return combat.FindAttackWand(exclude)
+		return combat.FindAttackWand(state.emptyWands, state.badWands[state.target or 1])
 	end
 
 	-- "projectile", "useless" or nil, from the card's background sprite.
@@ -297,7 +297,7 @@ do -- MARK: Wand Choice
 		end
 
 		if state.initTimer == SECOND_RECHOOSE then
-			state.attackWand = combat.FindAttackWand({})
+			state.attackWand = combat.FindAttackWand()
 		end
 
 		if GameGetFrameNum() % WAND_CHECK_INTERVAL == WAND_CHECK_FRAME then
@@ -315,7 +315,8 @@ do -- MARK: Wand Choice
 			and state.initTimer > body.NO_SHOOT_TIME
 
 		if not fighting then
-			state.targetHp = { -1, -1 }
+			state.targetHp      = NO_HP
+			state.targetHpFrame = NO_HP
 
 			return
 		end
@@ -323,16 +324,17 @@ do -- MARK: Wand Choice
 		local hp        = util.get_ent_health(state.target)
 		local goodWands = listForTarget(state, state.goodWands)
 
-		if state.targetHp[1] ~= hp then
-			if state.targetHp[1] ~= -1 and not table.contains(goodWands, state.attackWand) then
+		if state.targetHp ~= hp then
+			if state.targetHp ~= NO_HP and not table.contains(goodWands, state.attackWand) then
 				table.insert(goodWands, state.attackWand)
 			end
-			state.targetHp = { hp, GameGetFrameNum() }
+			state.targetHp      = hp
+			state.targetHpFrame = GameGetFrameNum()
 
 			return
 		end
 
-		local giveUpFrame = state.targetHp[2] + WAND_TRIAL_FRAMES
+		local giveUpFrame = state.targetHpFrame + WAND_TRIAL_FRAMES
 		if table.contains(goodWands, state.attackWand) then
 			giveUpFrame = giveUpFrame + GOOD_WAND_EXTRA_FRAMES
 		end
@@ -349,9 +351,15 @@ do -- MARK: Wand Choice
 			state.attackWand                  = combat.FindAttackWand(state.emptyWands)
 		end
 
-		state.changedHeld = true
-		state.targetHp    = { -1, -1 }
+		state.changedHeld   = true
+		state.targetHp      = NO_HP
+		state.targetHpFrame = NO_HP
 	end
+
+	table.insert(initializers, function(state)
+		state.targetHp      = NO_HP
+		state.targetHpFrame = NO_HP
+	end)
 end
 
 do -- MARK: Targeting
@@ -542,7 +550,7 @@ do -- MARK: Targeting
 
 	function combat.FindTarget(state)
 		local x, y         = EntityGetTransform(ctx.my_player.entity)
-		local players      = EntityGetInRadiusWithTag(x, y, TARGET_RADIUS, "ew_client") or {}
+		local players      = EntityGetInRadiusWithTag(x, y, TARGET_RADIUS, "ew_client") or body.EMPTY
 		local handX, handY = body.HandPos()
 
 		checkCurrentTarget(state, handX, handY)
@@ -558,7 +566,6 @@ do -- MARK: Targeting
 
 	table.insert(initializers, function(state)
 		state.target            = nil
-		state.targetHp          = { -1, -1 }
 		state.lastLength        = nil
 		state.lastDidHit        = true
 		state.targetHasAmbrosia = false

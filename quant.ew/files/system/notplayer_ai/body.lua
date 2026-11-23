@@ -11,6 +11,17 @@ do -- MARK: Shared Constants
 	-- Bit of GetDamageDetails().damage_types. The engine lists the types as DAMAGE_MELEE (1),
 	-- DAMAGE_PROJECTILE (2), DAMAGE_EXPLOSION (4), DAMAGE_BITE (8), DAMAGE_FIRE (16), DAMAGE_MATERIAL (32).
 	body.DAMAGE_MATERIAL = 32
+
+	-- A shared empty list for engine calls that return nil where they mean "none". Read only.
+	body.EMPTY = setmetatable({}, {
+		__newindex = function()
+			error("body.EMPTY is shared and read only", 2)
+		end,
+	})
+
+	function body.Children(entity)
+		return EntityGetAllChildren(entity) or body.EMPTY
+	end
 end
 
 do -- MARK: Status
@@ -36,19 +47,21 @@ do -- MARK: Status
 		return stains ~= nil and stains[index] ~= nil and stains[index] >= STAIN_THRESHOLD
 	end
 
-	-- The effects of an entity's game effect children, as a set of effect names.
-	local function effectsOf(entity)
-		local effects = {}
-
-		for _, child in ipairs(EntityGetAllChildren(entity) or {}) do
-			local com = EntityGetFirstComponent(child, "GameEffectComponent")
+	-- Stateless iterator step over a list of children: the next index and its game effect name.
+	local function nextEffect(children, index)
+		for i = index + 1, #children do
+			local com = EntityGetFirstComponent(children[i], "GameEffectComponent")
 
 			if com ~= nil then
-				effects[ComponentGetValue2(com, "effect")] = true
+				return i, ComponentGetValue2(com, "effect")
 			end
 		end
+	end
 
-		return effects
+	-- Iterates the effect names of an entity's game effect children:
+	-- for _, effect in effectsOf(entity) do ... end
+	local function effectsOf(entity)
+		return nextEffect, body.Children(entity), 0
 	end
 
 	function body.IsCharmed(entity)
@@ -60,18 +73,41 @@ do -- MARK: Status
 		return hasStain(entity, STAIN_PROTECTION_ALL)
 	end
 
+	-- Frozen, and not protected from melee (a frozen target can be kicked to pieces).
 	function body.IsFrozen(entity)
-		local effects = effectsOf(entity)
+		local frozen = false
 
-		return effects.FROZEN == true and not effects.PROTECTION_MELEE
+		for _, effect in effectsOf(entity) do
+			if effect == "PROTECTION_MELEE" then return false end
+
+			if effect == "FROZEN" then
+				frozen = true
+			end
+		end
+
+		return frozen
 	end
 
 	-- Whether the entity is burning, radioactive or poisoned, and has no protection against it.
 	function body.NeedsDouse(entity)
+		local onFire      = false
+		local radioactive = false
+		local fireProof   = false
+		local toxicProof  = false
+
+		for _, effect in effectsOf(entity) do
+			if effect == "ON_FIRE" then
+				onFire = true
+			elseif effect == "RADIOACTIVE" then
+				radioactive = true
+			elseif effect == "PROTECTION_FIRE" then
+				fireProof = true
+			elseif effect == "PROTECTION_RADIOACTIVITY" then
+				toxicProof = true
+			end
+		end
+
 		local damageModel = EntityGetFirstComponentIncludingDisabled(entity, "DamageModelComponent")
-		local effects     = effectsOf(entity)
-		local fireProof   = effects.PROTECTION_FIRE == true
-		local toxicProof  = effects.PROTECTION_RADIOACTIVITY == true
 
 		if damageModel ~= nil then
 			local hp    = ComponentGetValue2(damageModel, "hp")
@@ -82,8 +118,8 @@ do -- MARK: Status
 			end
 		end
 
-		local burning = effects.ON_FIRE and not fireProof
-		local toxic   = effects.RADIOACTIVE and not toxicProof
+		local burning = onFire and not fireProof
+		local toxic   = radioactive and not toxicProof
 		if burning or toxic then return true end
 
 		return hasStain(entity, STAIN_POISONED) == true
@@ -98,52 +134,60 @@ do -- MARK: Status
 end
 
 do -- MARK: Potions
-	-- Liquids worth throwing at a target.
+	-- Liquids worth throwing at a target, as a set of material names.
 	local BAD_MATERIALS = {
-		"magic_liquid_random_polymorph",
-		"magic_liquid_polymorph",
-		"magic_liquid_unstable_polymorph",
-		"acid",
-		"creepy_liquid",
-		"cursed_liquid",
-		"liquid_fire",
-		"liquid_fire_weak",
-		"poison",
-		"just_death",
-		"lava",
-		"pus",
-		"material_confusion",
-		"material_darkness",
-		"mimic_liquid",
-		"void_liquid",
-		"magic_liquid_weakness",
-		--"magic_liquid_teleportation",
-		--"magic_liquid_unstable_teleportation",
-		"beer",
-		"alcohol",
-		"sima",
-		"blood_cold",
-		"juhannussima",
-		"slime",
-		"slime_yellow",
-		"slime_green",
+		magic_liquid_random_polymorph         = true,
+		magic_liquid_polymorph                = true,
+		magic_liquid_unstable_polymorph       = true,
+		acid                                  = true,
+		creepy_liquid                         = true,
+		cursed_liquid                         = true,
+		liquid_fire                           = true,
+		liquid_fire_weak                      = true,
+		poison                                = true,
+		just_death                            = true,
+		lava                                  = true,
+		pus                                   = true,
+		material_confusion                    = true,
+		material_darkness                     = true,
+		mimic_liquid                          = true,
+		void_liquid                           = true,
+		magic_liquid_weakness                 = true,
+		--magic_liquid_teleportation          = true,
+		--magic_liquid_unstable_teleportation = true,
+		beer                                  = true,
+		alcohol                               = true,
+		sima                                  = true,
+		blood_cold                            = true,
+		juhannussima                          = true,
+		slime                                 = true,
+		slime_yellow                          = true,
+		slime_green                           = true,
 	}
 
 	-- Liquids worth pouring on itself.
 	local GOOD_MATERIALS = {
-		"magic_liquid_movement_faster",
-		"magic_liquid_protection_all",
-		"magic_liquid_berserk",
-		"magic_liquid_mana_regeneration",
-		"magic_liquid_faster_levitation_and_movement",
-		"magic_liquid_hp_regeneration",
-		--"magic_liquid_invisibility",
-		"magic_liquid_faster_levitation",
-		"magic_liquid_hp_regeneration_unstable",
+		magic_liquid_movement_faster                = true,
+		magic_liquid_protection_all                 = true,
+		magic_liquid_berserk                        = true,
+		magic_liquid_mana_regeneration              = true,
+		magic_liquid_faster_levitation_and_movement = true,
+		magic_liquid_hp_regeneration                = true,
+		--magic_liquid_invisibility                 = true,
+		magic_liquid_faster_levitation              = true,
+		magic_liquid_hp_regeneration_unstable       = true,
 	}
 
 	-- Liquids that put out fire and wash off stains.
-	local WATER_MATERIALS = { "water", "swamp", "water_swamp", "water_salt", "blood", "mud", "snow" }
+	local WATER_MATERIALS = {
+		water       = true,
+		swamp       = true,
+		water_swamp = true,
+		water_salt  = true,
+		blood       = true,
+		mud         = true,
+		snow        = true,
+	}
 
 	-- Fewest units of a matching liquid for a flask to count, and the lower limit for water.
 	local MIN_POTION_AMOUNT = 500
@@ -152,26 +196,10 @@ do -- MARK: Potions
 	local DIE_FILE       = "data/entities/items/pickup/physics_die.xml"
 	local GREED_DIE_FILE = "data/entities/items/pickup/physics_greed_die.xml"
 
-	-- The material lists as sets, built on first use, so a membership test is one lookup.
-	local nameSets = {}
-
-	local function nameSet(list)
-		local set = nameSets[list]
-		if set ~= nil then return set end
-
-		set = {}
-		for _, name in ipairs(list) do
-			set[name] = true
-		end
-		nameSets[list] = set
-
-		return set
-	end
-
 	local function quickInventory(entity)
 		local items
 
-		for _, child in ipairs(EntityGetAllChildren(entity) or {}) do
+		for _, child in ipairs(body.Children(entity)) do
 			if EntityGetName(child) == "inventory_quick" then
 				items = child
 			end
@@ -180,18 +208,20 @@ do -- MARK: Potions
 		return items
 	end
 
-	-- How much of a container's contents is a material in `list`, and how much is not.
-	local function materialAmounts(item, list)
+	-- How much of a container's contents is a material in `materials`, and how much is not.
+	local function materialAmounts(item, materials)
 		local mat = EntityGetFirstComponent(item, "MaterialInventoryComponent")
 		if mat == nil then return 0, 0 end
 
-		local names    = nameSet(list)
+		local counts = ComponentGetValue2(mat, "count_per_material_type")
+		if counts == nil then return 0, 0 end
+
 		local matching = 0
 		local other    = 0
 
-		for id, amount in pairs(ComponentGetValue2(mat, "count_per_material_type") or {}) do
+		for id, amount in pairs(counts) do
 			if amount ~= 0 then
-				if names[CellFactory_GetName(id - 1)] then
+				if materials[CellFactory_GetName(id - 1)] then
 					matching = matching + amount
 				else
 					other = other + amount
@@ -202,19 +232,19 @@ do -- MARK: Potions
 		return matching, other
 	end
 
-	-- Flasks in the quick inventory with enough of a liquid from `list`. The bad list also
+	-- Flasks in the quick inventory with enough of a liquid from `materials`. The bad set also
 	-- takes the throwable items: tablets, thunderstones, evil eyes and dice.
-	local function getPotionsOfType(list)
+	local function getPotionsOfType(materials)
 		local potions = {}
 		local items   = quickInventory(ctx.my_player.entity)
 		if items == nil then return potions end
 
-		local isBad   = list == BAD_MATERIALS
-		local isWater = list == WATER_MATERIALS
+		local isBad   = materials == BAD_MATERIALS
+		local isWater = materials == WATER_MATERIALS
 
-		for _, item in ipairs(EntityGetAllChildren(items) or {}) do
+		for _, item in ipairs(body.Children(items)) do
 			if EntityHasTag(item, "potion") then
-				local total = materialAmounts(item, list)
+				local total = materialAmounts(item, materials)
 
 				if total >= MIN_POTION_AMOUNT or (isWater and total >= MIN_WATER_AMOUNT) then
 					table.insert(potions, item)
@@ -235,8 +265,8 @@ do -- MARK: Potions
 		return potions
 	end
 
-	local function isPotionOfType(item, list)
-		local matching, other = materialAmounts(item, list)
+	local function isPotionOfType(item, materials)
+		local matching, other = materialAmounts(item, materials)
 
 		return matching >= other and matching ~= 0
 	end
@@ -322,7 +352,7 @@ do -- MARK: Potions
 		local function givePityPotion(state)
 			local hasPotion = false
 
-			for _, item in ipairs(EntityGetAllChildren(state.items)) do
+			for _, item in ipairs(body.Children(state.items)) do
 				if EntityHasTag(item, "potion") then
 					hasPotion = true
 				end

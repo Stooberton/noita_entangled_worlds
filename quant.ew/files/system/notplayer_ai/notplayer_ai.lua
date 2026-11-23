@@ -46,7 +46,15 @@ do -- MARK: Setup
 		"data/entities/misc/effect_stun_protection_freeze.xml",
 	}
 
-	local DAMAGE_TRACKER_SCRIPT = "mods/quant.ew/files/system/notplayer_ai/damage_tracker.lua"
+	-- damage_tracker.lua writes the damage types it takes into the VariableStorageComponent.
+	local DAMAGE_TRACKER = {
+		script_damage_received = "mods/quant.ew/files/system/notplayer_ai/damage_tracker.lua",
+	}
+	local DAMAGE_STORAGE = {
+		_tags     = "ew_damage_tracker",
+		name      = "ew_damage_tracker",
+		value_int = 0,
+	}
 
 	function initState()
 		local player = ctx.my_player.entity
@@ -68,7 +76,7 @@ do -- MARK: Setup
 		local hasAttackFoot    = false
 		local isElectricImmune = false
 
-		for _, child in pairs(EntityGetAllChildren(player) or {}) do
+		for _, child in ipairs(body.Children(player)) do
 			if EntityHasTag(child, "attack_foot_walker") then
 				hasAttackFoot = true
 			end
@@ -110,15 +118,8 @@ do -- MARK: Setup
 		combat.Init(state)
 		movement.Init(state)
 
-		-- damage_tracker.lua writes the damage types it takes into this VariableStorageComponent.
-		EntityAddComponent2(player, "LuaComponent", {
-			script_damage_received = DAMAGE_TRACKER_SCRIPT,
-		})
-		EntityAddComponent2(player, "VariableStorageComponent", {
-			_tags     = "ew_damage_tracker",
-			name      = "ew_damage_tracker",
-			value_int = 0,
-		})
+		EntityAddComponent2(player, "LuaComponent", DAMAGE_TRACKER)
+		EntityAddComponent2(player, "VariableStorageComponent", DAMAGE_STORAGE)
 	end
 end
 
