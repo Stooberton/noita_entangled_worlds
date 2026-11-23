@@ -384,22 +384,25 @@ impl LocalDiffModelTracker {
         let mut handle = entity_manager.handle(entity)?;
 
         if !entity.is_alive() {
-            if self.got_polied.remove(&gid) {
-                self.pending_removal.push(lid);
-            } else if self.global_entities.remove(&entity)
-                && self
-                    .pending_death_notify
-                    .iter()
-                    .all(|(e, _, _, _, _)| *e != entity)
-            {
-                self._release_authority_update_data(ctx, gid, lid, info, do_upload)?;
-                self.pending_removal.push(lid);
-                ctx.net.send(&NoitaOutbound::DesToProxy(
-                    shared::des::DesToProxy::ReleaseAuthority(gid),
-                ))?;
-                return Ok(do_upload);
-            } else {
-                self.untrack_entity(ctx, gid, lid, None)?;
+            let got_polied = self.got_polied.remove(&gid);
+            let was_global = !got_polied && self.global_entities.remove(&entity);
+            let death_pending = self
+                .pending_death_notify
+                .iter()
+                .any(|(e, _, _, _, _)| *e == entity);
+            match gone_action(got_polied, was_global, death_pending, || {
+                world_is_loaded_at(info.x, info.y)
+            }) {
+                GoneAction::Polymorphed => self.pending_removal.push(lid),
+                GoneAction::Release => {
+                    self._release_authority_update_data(ctx, gid, lid, info, do_upload)?;
+                    self.pending_removal.push(lid);
+                    ctx.net.send(&NoitaOutbound::DesToProxy(
+                        shared::des::DesToProxy::ReleaseAuthority(gid),
+                    ))?;
+                    return Ok(do_upload);
+                }
+                GoneAction::Delete => self.untrack_entity(ctx, gid, lid, None)?,
             }
             return Ok(false);
         }
@@ -803,8 +806,15 @@ impl LocalDiffModelTracker {
             .entity_by_lid(lid)
             .wrap_err("Failed to release authority and upload update data")?;
         // A wand ghost makes its own wand from its spawn script when the next owner spawns it, so
-        // a stored wand would end up beside it in the world as a second copy.
-        if !is_wand_ghost_file(&entity.filename()?) {
+        // a stored wand would end up beside it in the world as a second copy. The entity can also
+        // already be gone here, and the filename of an entity that went through world streaming
+        // is not reliable: if it cannot be read, the wand update is skipped, and the stored wand
+        // stays the one from when the entity was tracked.
+        if !entity
+            .filename()
+            .map(|f| is_wand_ghost_file(&f))
+            .unwrap_or(true)
+        {
             ctx.net.send(&NoitaOutbound::DesToProxy(
                 shared::des::DesToProxy::UpdateWand(gid, info.wand.clone().map(|(_, w, _)| w)),
             ))?;
@@ -1694,6 +1704,54 @@ fn moved_beyond(current: (f32, f32), last: (f32, f32), deadband: f32) -> bool {
 fn is_wand_ghost_file(filename: &str) -> bool {
     filename.starts_with("data/entities/animals/wand_ghost")
         || filename == "data/entities/projectiles/deck/wand_ghost_player.xml"
+}
+
+/// What to do with a tracked entity that the game no longer has.
+#[derive(Debug, PartialEq, Eq)]
+enum GoneAction {
+    /// Another entity took its place through polymorph; only forget it.
+    Polymorphed,
+    /// Keep it in the proxy's storage so that someone else can spawn it again.
+    Release,
+    /// It is really gone; remove it from the proxy's storage.
+    Delete,
+}
+
+/// Decides between releasing and deleting an entity that is no longer alive.
+///
+/// The engine destroys an entity without any death message when the chunk it is in streams out,
+/// and also when a script calls EntityKill. Only the first one must keep the entity: deleting it
+/// removes it for every peer, and the saved copy that loads with the chunk later is killed
+/// because it carries the DES tag. The two are told apart by the world: a stream-out takes the
+/// world at the entity's last position with it, an EntityKill leaves it loaded.
+/// `world_loaded` is only asked when nothing else has decided yet.
+fn gone_action(
+    got_polied: bool,
+    was_global: bool,
+    death_pending: bool,
+    world_loaded: impl FnOnce() -> bool,
+) -> GoneAction {
+    if got_polied {
+        GoneAction::Polymorphed
+    } else if death_pending {
+        GoneAction::Delete
+    } else if was_global || !world_loaded() {
+        GoneAction::Release
+    } else {
+        GoneAction::Delete
+    }
+}
+
+/// Whether the world around a point is loaded. A failed query counts as loaded, which keeps the
+/// old behaviour of deleting the entity.
+fn world_is_loaded_at(x: f32, y: f32) -> bool {
+    does_world_exist_at(
+        (x - 4.0) as i32,
+        (y - 4.0) as i32,
+        (x + 4.0) as i32,
+        (y + 8.0) as i32,
+    )
+    .unwrap_or(true)
 }
 
 fn collect_phys_info(entity: EntityID) -> eyre::Result<Vec<Option<PhysBodyInfo>>> {
@@ -3190,7 +3248,7 @@ fn sun(handle: &mut EntityHandle, counter: u8) -> eyre::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{RemoteDiffModel, moved_beyond};
+    use super::{GoneAction, RemoteDiffModel, gone_action, moved_beyond};
 
     #[test]
     fn moved_beyond_uses_the_deadband_on_each_axis() {
@@ -3199,6 +3257,38 @@ mod tests {
         assert!(moved_beyond((10.6, 20.0), (10.0, 20.0), 0.5));
         assert!(moved_beyond((10.0, 19.4), (10.0, 20.0), 0.5));
         assert!(moved_beyond((f32::NAN, 20.0), (10.0, 20.0), 0.5));
+    }
+
+    #[test]
+    fn gone_entity_is_released_when_its_world_was_unloaded() {
+        // Streamed out: nothing reported it dead, and the world at its last position is gone.
+        assert_eq!(
+            gone_action(false, false, false, || false),
+            GoneAction::Release
+        );
+        // Killed by a script: the world is still there.
+        assert_eq!(
+            gone_action(false, false, false, || true),
+            GoneAction::Delete
+        );
+    }
+
+    #[test]
+    fn gone_entity_decisions_that_do_not_ask_about_the_world() {
+        let never = || -> bool { panic!("must not be asked") };
+        assert_eq!(
+            gone_action(true, false, false, never),
+            GoneAction::Polymorphed
+        );
+        assert_eq!(
+            gone_action(true, true, true, never),
+            GoneAction::Polymorphed
+        );
+        // A pending death notify means it died: delete, even if it is a global entity.
+        assert_eq!(gone_action(false, true, true, never), GoneAction::Delete);
+        assert_eq!(gone_action(false, false, true, never), GoneAction::Delete);
+        // Global entities are always released, as before.
+        assert_eq!(gone_action(false, true, false, never), GoneAction::Release);
     }
 
     #[test]
