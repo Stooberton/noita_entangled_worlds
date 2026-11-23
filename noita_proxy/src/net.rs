@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::fs::{File, create_dir, remove_dir_all};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::{
@@ -44,6 +44,7 @@ use tangled::Reliability;
 use tracing::{error, info, warn};
 mod audio;
 mod des;
+mod fragment;
 pub mod messages;
 mod proxy_opt;
 pub mod steam_networking;
@@ -91,6 +92,8 @@ pub(crate) struct NetInnerState {
     explosion_data: Vec<ExplosionData>,
     had_a_disconnect: bool,
     flags: FxHashSet<String>,
+    /// Pieces of large messages that are still arriving.
+    fragments: fragment::Reassembler,
 }
 
 impl NetInnerState {
@@ -135,6 +138,31 @@ fn decompress_bounded(data: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     lz4_flex::decompress(rest, size).ok()
+}
+
+/// Encodes a message for the wire. A reliable message above the transport's size limit comes back
+/// as several fragments, each encoded as a message of its own; anything else is one item. `id` ties
+/// the fragments of one message together.
+fn encode_wire(msg: &NetMsg, reliability: Reliability, id: u64) -> Vec<Vec<u8>> {
+    let encoded = lz4_flex::compress_prepend_size(&bitcode::encode(msg));
+    if !matches!(reliability, Reliability::Reliable) || !fragment::needs_split(encoded.len()) {
+        return vec![encoded];
+    }
+    fragment::split(&encoded)
+        .into_iter()
+        .map(|(index, total, piece)| {
+            lz4_flex::compress_prepend_size(&bitcode::encode(&NetMsg::Fragment {
+                id,
+                index,
+                total,
+                data: piece.to_vec(),
+            }))
+        })
+        .collect()
+}
+
+fn decode_wire(data: &[u8]) -> Option<NetMsg> {
+    decompress_bounded(data).and_then(|decomp| bitcode::decode::<NetMsg>(&decomp).ok())
 }
 
 fn get_flags(mut flags: String) -> Option<FlagType> {
@@ -232,6 +260,9 @@ pub struct NetManager {
     pub nicknames: Mutex<HashMap<OmniPeerId, String>>,
     pub minas: Mutex<HashMap<OmniPeerId, RgbaImage>>,
     pub new_desc: Mutex<Option<PlayerPngDesc>>,
+    /// Id of the next message that is sent in fragments. Random at the start, so that a restarted
+    /// proxy does not reuse ids of a message that its peers are still waiting to complete.
+    next_fragment_id: AtomicU64,
     loopback_channel: (
         crossbeam::channel::Sender<NetMsg>,
         crossbeam::channel::Receiver<NetMsg>,
@@ -276,6 +307,7 @@ impl NetManager {
             nicknames: Default::default(),
             minas: Default::default(),
             new_desc: Default::default(),
+            next_fragment_id: AtomicU64::new(rand::random()),
             loopback_channel: crossbeam::channel::unbounded(),
             audio: audio.into(),
             push_to_talk: Default::default(),
@@ -308,26 +340,39 @@ impl NetManager {
             // Shortcut for sending stuff to myself
             let _ = self.loopback_channel.0.send(msg.clone());
         } else {
-            let encoded = lz4_flex::compress_prepend_size(&bitcode::encode(msg));
-            let len = encoded.len();
-            if let Err(err) = self.peer.send(peer, encoded.clone(), reliability) {
-                if cfg!(debug_assertions) {
-                    warn!(
-                        "Error while sending message of len {}: {} {:?}",
-                        len, err, msg
-                    )
-                } else {
-                    warn!("Error while sending message of len {}: {}", len, err)
+            for encoded in encode_wire(
+                msg,
+                reliability,
+                self.next_fragment_id.fetch_add(1, Ordering::Relaxed),
+            ) {
+                let len = encoded.len();
+                if let Err(err) = self.peer.send(peer, encoded, reliability) {
+                    if cfg!(debug_assertions) {
+                        warn!(
+                            "Error while sending message of len {}: {} {:?}",
+                            len, err, msg
+                        )
+                    } else {
+                        warn!("Error while sending message of len {}: {}", len, err)
+                    }
+                    // The rest of a message in pieces is of no use without this one.
+                    break;
                 }
             }
         }
     }
 
     pub(crate) fn broadcast(&self, msg: &NetMsg, reliability: Reliability) {
-        let encoded = lz4_flex::compress_prepend_size(&bitcode::encode(msg));
-        let len = encoded.len();
-        if let Err(err) = self.peer.broadcast(encoded, reliability) {
-            warn!("Error while broadcasting message of len {}: {}", len, err)
+        for encoded in encode_wire(
+            msg,
+            reliability,
+            self.next_fragment_id.fetch_add(1, Ordering::Relaxed),
+        ) {
+            let len = encoded.len();
+            if let Err(err) = self.peer.broadcast(encoded, reliability) {
+                warn!("Error while broadcasting message of len {}: {}", len, err);
+                break;
+            }
         }
     }
 
@@ -438,6 +483,7 @@ impl NetManager {
             had_a_disconnect: false,
             flags: self.init_settings.save_state.load().unwrap_or_default(),
             audio: audio_state,
+            fragments: Default::default(),
         };
         let mut last_iter = Instant::now();
         let path = crate::player_path(self.init_settings.paths.noita_quantew_install.clone());
@@ -756,10 +802,30 @@ impl NetManager {
                 }
             }
             omni::OmniNetworkEvent::Message { src, data } => {
-                let Some(net_msg) = decompress_bounded(&data)
-                    .and_then(|decomp| bitcode::decode::<NetMsg>(&decomp).ok())
-                else {
+                let Some(net_msg) = decode_wire(&data) else {
                     return;
+                };
+                let net_msg = match net_msg {
+                    NetMsg::Fragment {
+                        id,
+                        index,
+                        total,
+                        data,
+                    } => {
+                        let Some(whole) =
+                            state
+                                .fragments
+                                .push(src, id, index, total, data, Instant::now())
+                        else {
+                            return;
+                        };
+                        match decode_wire(&whole) {
+                            // A fragment that holds a fragment is not something we send.
+                            Some(NetMsg::Fragment { .. }) | None => return,
+                            Some(msg) => msg,
+                        }
+                    }
+                    msg => msg,
                 };
                 self.handle_net_msg(state, player_image, src, net_msg, tx, sendm);
             }
@@ -815,6 +881,8 @@ impl NetManager {
                 info!("receiving mat data from {src}");
                 let _ = sendm.send(colors);
             }
+            // Put together before this point; one that gets here was inside another fragment.
+            NetMsg::Fragment { .. } => {}
             NetMsg::RequestMods => {
                 if let Some(n) = &self.init_settings.paths.noita_save {
                     let res = get_mods(n);
@@ -1668,5 +1736,70 @@ impl Drop for NetInnerState {
             self.world.save_state.save(&self.flags);
             info!("Saved flag info");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// A message that does not compress, so its size on the wire is known: about `len` bytes.
+    fn large_message(len: usize) -> NetMsg {
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let data = (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 24) as u8
+            })
+            .collect();
+        NetMsg::ModRaw { data }
+    }
+
+    #[test]
+    fn a_message_that_is_too_large_arrives_in_pieces_and_whole() {
+        let msg = large_message(1_200_000);
+        let wire = encode_wire(&msg, Reliability::Reliable, 7);
+        assert!(wire.len() > 1, "the test message is not large enough");
+        assert!(
+            wire.iter().all(|w| w.len() < 512 * 1024),
+            "a piece is still too large for Steam"
+        );
+        let mut reassembler = fragment::Reassembler::default();
+        let mut whole = None;
+        // Delivered backwards: the order must not matter.
+        for w in wire.iter().rev() {
+            let Some(NetMsg::Fragment {
+                id,
+                index,
+                total,
+                data,
+            }) = decode_wire(w)
+            else {
+                panic!("not a fragment");
+            };
+            whole = reassembler
+                .push(OmniPeerId(3), id, index, total, data, Instant::now())
+                .or(whole);
+        }
+        let Some(NetMsg::ModRaw { data: received }) = decode_wire(&whole.expect("never completed"))
+        else {
+            panic!("did not decode to the original message");
+        };
+        let NetMsg::ModRaw { data: sent } = msg else {
+            unreachable!()
+        };
+        assert_eq!(received, sent);
+    }
+
+    #[test]
+    fn small_and_unreliable_messages_are_sent_whole() {
+        let small = encode_wire(&NetMsg::Welcome, Reliability::Reliable, 1);
+        assert_eq!(small.len(), 1);
+        assert!(matches!(decode_wire(&small[0]), Some(NetMsg::Welcome)));
+        let big_unreliable = encode_wire(&large_message(1_200_000), Reliability::Unreliable, 1);
+        assert_eq!(big_unreliable.len(), 1);
     }
 }
