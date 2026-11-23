@@ -217,7 +217,7 @@ function world_sync.on_world_update()
         return
     end
     wait = nil
-    int = math.floor(tonumber(ModSettingGet("quant.ew.world_sync") or 4) or 4 + 0.5)
+    int = math.floor((tonumber(util.setting("quant.ew.world_sync")) or 4) + 0.5)
     local cx, cy = GameGetCameraPos()
     cx, cy = math.floor(cx / CHUNK_SIZE), math.floor(cy / CHUNK_SIZE)
     local player_data = ctx.my_player

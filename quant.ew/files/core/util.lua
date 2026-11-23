@@ -66,6 +66,26 @@ function util.tpcall(fn, ...)
     return unpack(res)
 end
 
+local setting_cache = {}
+local SETTING_CACHE_FRAMES = 30
+
+-- ModSettingGet for a setting that is read every frame. Each call builds a string and looks the
+-- setting up by name, and the value only changes when the player changes it in the menu, so it is
+-- read again at most every 30 frames.
+function util.setting(id)
+    local frame = GameGetFrameNum()
+    local entry = setting_cache[id]
+    if entry == nil then
+        entry = { frame = frame }
+        setting_cache[id] = entry
+        entry.value = ModSettingGet(id)
+    elseif frame - entry.frame >= SETTING_CACHE_FRAMES or frame < entry.frame then
+        entry.frame = frame
+        entry.value = ModSettingGet(id)
+    end
+    return entry.value
+end
+
 function util.print_traceback()
     util.print_error(debug.traceback())
 end

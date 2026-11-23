@@ -354,8 +354,8 @@ function spectate.on_world_update()
 
     if not ctx.is_texting then
         if
-            InputIsKeyJustDown(tonumber(ModSettingGet("quant.ew.rebind_lspectate") or 54))
-            or (not ModSettingGet("quant.ew.no_gamepad") and InputIsJoystickButtonJustDown(0, 13))
+            InputIsKeyJustDown(tonumber(util.setting("quant.ew.rebind_lspectate") or 54))
+            or (not util.setting("quant.ew.no_gamepad") and InputIsJoystickButtonJustDown(0, 13))
         then
             camera_player = camera_player - 1
             if camera_player < 1 then
@@ -365,8 +365,8 @@ function spectate.on_world_update()
             has_switched = true
             re_cam = true
         elseif
-            InputIsKeyJustDown(tonumber(ModSettingGet("quant.ew.rebind_rspectate") or 55))
-            or (not ModSettingGet("quant.ew.no_gamepad") and InputIsJoystickButtonJustDown(0, 14))
+            InputIsKeyJustDown(tonumber(util.setting("quant.ew.rebind_rspectate") or 55))
+            or (not util.setting("quant.ew.no_gamepad") and InputIsJoystickButtonJustDown(0, 14))
         then
             camera_player = camera_player + 1
             if camera_player > last_len then
@@ -375,10 +375,10 @@ function spectate.on_world_update()
 
             has_switched = true
             re_cam = true
-        elseif InputIsKeyJustDown(tonumber(ModSettingGet("quant.ew.rebind_sspectate") or 56)) then
+        elseif InputIsKeyJustDown(tonumber(util.setting("quant.ew.rebind_sspectate") or 56)) then
             camera_player_id, camera_player = get_me()
             re_cam = true
-        elseif InputIsKeyJustDown(tonumber(ModSettingGet("quant.ew.rebind_mspectate") or 52)) then
+        elseif InputIsKeyJustDown(tonumber(util.setting("quant.ew.rebind_mspectate") or 52)) then
             local mx, my = DEBUG_GetMouseWorld()
             local ent = EntityGetClosestWithTag(mx, my, "ew_peer")
             camera_player = player_fns.get_player_data_by_local_entity_id(ent)
@@ -410,7 +410,7 @@ function spectate.on_world_update()
             if inv_me == nil then
                 if
                     InputIsKeyJustDown(43)
-                    or (not ModSettingGet("quant.ew.no_gamepad") and InputIsJoystickButtonJustDown(0, 16))
+                    or (not util.setting("quant.ew.no_gamepad") and InputIsJoystickButtonJustDown(0, 16))
                 then
                     attached = not ComponentGetValue2(inv_spec, "mActive")
                     ComponentSetValue2(inv_spec, "mActive", attached)
