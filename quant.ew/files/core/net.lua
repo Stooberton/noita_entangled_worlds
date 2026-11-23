@@ -66,7 +66,17 @@ local rpc_meta = {
         local reliable = rpc_inner.opts.reliable == true
         local everywhere = rpc_inner.opts.everywhere == true
         rawset(t, k, function(...)
-            net.send(index, { ... }, reliable)
+            local args = { ... }
+            -- With a nil among the arguments, the length of the table is not the number of
+            -- arguments, and the receiver may see fewer of them, or none. Say how many there are.
+            local count = select("#", ...)
+            for i = 1, count do
+                if args[i] == nil then
+                    args.n = count
+                    break
+                end
+            end
+            net.send(index, args, reliable)
             if everywhere then
                 ctx.rpc_peer_id = ctx.my_id
                 ctx.rpc_player_data = ctx.my_player
@@ -84,7 +94,7 @@ local rpc_meta = {
                 ctx.rpc_player_data = nil
                 return
             end
-            v(unpack(args))
+            v(unpack(args, 1, args.n or #args))
             ctx.rpc_peer_id = nil
             ctx.rpc_player_data = nil
         end
