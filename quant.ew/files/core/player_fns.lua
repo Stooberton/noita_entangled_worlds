@@ -554,12 +554,17 @@ function player_fns.replace_player_entity(new_entity, player_data)
         print("Replaced player entity: " .. old_entity .. " -> " .. new_entity)
     else
         player_fns.spawn_player_for(player_data.peer_id, 0, 0, player_data)
-        local latest_inventory = player_data.latest_inventory
-        if latest_inventory ~= nil then
-            player_fns.deserialize_items(latest_inventory, player_data, false)
-        end
+        player_fns.restore_items(player_data)
     end
     ewext.register_player_entity(player_data.peer_id, player_data.entity)
+end
+
+-- Gives a rebuilt puppet the items and spells it was last sent.
+function player_fns.restore_items(player_data)
+    local latest_inventory = player_data.latest_inventory
+    if latest_inventory ~= nil then
+        player_fns.deserialize_items({ latest_inventory, player_data.latest_spells }, player_data, true)
+    end
 end
 
 function player_fns.respawn_if_necessary()
@@ -573,10 +578,9 @@ function player_fns.respawn_if_necessary()
         if peer_id ~= ctx.my_player.peer_id and not EntityGetIsAlive(player_data.entity) then
             print("Respawning player entity")
             player_fns.spawn_player_for(peer_id, 0, 0, player_data)
-            local latest_inventory = player_data.latest_inventory
-            if latest_inventory ~= nil then
+            if player_data.latest_inventory ~= nil then
                 print("Recovering inventory")
-                player_fns.deserialize_items(latest_inventory, player_data, false)
+                player_fns.restore_items(player_data)
             end
         end
     end

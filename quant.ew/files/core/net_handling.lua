@@ -148,6 +148,7 @@ function net_handling.mod.inventory(peer_id, inventory_state)
     end
     local player_data = player_fns.peer_get_player_data(peer_id)
     player_data.latest_inventory = inventory_state[1]
+    player_data.latest_spells = inventory_state[2]
     player_fns.deserialize_items(inventory_state, player_data, true)
 end
 

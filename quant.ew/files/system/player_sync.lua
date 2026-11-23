@@ -58,9 +58,11 @@ function rpc.request_items(peer_id)
     if ctx.my_id == peer_id and wait_on_send < GameGetFrameNum() then
         wait_on_send = GameGetFrameNum() + 240
         inventory_helper.has_inventory_changed(ctx.my_player)
-        local inventory_state = player_fns.serialize_items(ctx.my_player)
+        -- Both returns: the quick items and the spells. The reply used to keep only the first, so a
+        -- puppet whose spells were out of step was never repaired by asking.
+        local inventory_state, spells = player_fns.serialize_items(ctx.my_player)
         if inventory_state ~= nil then
-            net.send_player_inventory(inventory_state)
+            net.send_player_inventory(inventory_state, spells)
         end
     end
 end
