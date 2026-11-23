@@ -126,7 +126,12 @@ function net_handling.proxy.dc(_, peer_id)
     EntityRemoveTag(player.entity, "ew_peer")
 end
 
+function net_handling.proxy.join(_, peer_id)
+    ctx.left_peers[peer_id] = nil
+end
+
 function net_handling.proxy.leave(_, peer_id)
+    ctx.left_peers[peer_id] = true
     local player = ctx.players[peer_id]
     if player ~= nil then
         GamePrint("Player " .. player.name .. " left")
