@@ -88,7 +88,7 @@ end)
 
 patch_perk_2("ATTACK_FOOT", function(entity_perk_item, entity_who_picked, item_name, pickup_count, orig_fn)
     if pickup_count ~= 1 then
-        GameHasFlagRun("ATTACK_FOOT_CLIMBER")
+        GameAddFlagRun("ATTACK_FOOT_CLIMBER")
     else
         GameRemoveFlagRun("ATTACK_FOOT_CLIMBER")
     end
@@ -97,7 +97,7 @@ end)
 
 patch_perk_2("LEGGY_FEET", function(entity_perk_item, entity_who_picked, item_name, pickup_count, orig_fn)
     if pickup_count ~= 1 then
-        GameHasFlagRun("ATTACK_FOOT_CLIMBER")
+        GameAddFlagRun("ATTACK_FOOT_CLIMBER")
     else
         GameRemoveFlagRun("ATTACK_FOOT_CLIMBER")
     end

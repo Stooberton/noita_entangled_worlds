@@ -381,10 +381,14 @@ function spectate.on_world_update()
         elseif InputIsKeyJustDown(tonumber(util.setting("quant.ew.rebind_mspectate") or 52)) then
             local mx, my = DEBUG_GetMouseWorld()
             local ent = EntityGetClosestWithTag(mx, my, "ew_peer")
-            camera_player = player_fns.get_player_data_by_local_entity_id(ent)
-            camera_player_id = camera_player.peer_id
-            update_i()
-            re_cam = true
+            local target = player_fns.get_player_data_by_local_entity_id(ent)
+            -- No peer near the mouse: nothing to switch to.
+            if target ~= nil then
+                camera_player = target
+                camera_player_id = target.peer_id
+                update_i()
+                re_cam = true
+            end
         end
     end
     set_camera_pos()

@@ -67,7 +67,7 @@ function module.on_world_update()
         local px, py = EntityGetTransform(player_data.entity)
         if px == nil or (px == 0 and py == 0) then
             if last_coords[peer_id] == nil then
-                return
+                goto continue
             else
                 px, py = last_coords[peer_id][1], last_coords[peer_id][2]
             end

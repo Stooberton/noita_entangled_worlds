@@ -52,6 +52,7 @@ util.add_cross_call("ew_randomize_perks", function()
 end)
 
 local function become_rat(entity_who_picked)
+    local x, y = EntityGetTransform(entity_who_picked)
     local child_id = EntityLoad("data/entities/verlet_chains/tail/verlet_tail.xml", x, y)
     EntityAddTag(child_id, "perk_entity")
     EntityAddChild(entity_who_picked, child_id)
@@ -110,6 +111,7 @@ local function become_luuki(entity_who_picked)
 end
 
 local function become_ghost(entity_who_picked)
+    local x, y = EntityGetTransform(entity_who_picked)
     local child_id = EntityLoad("data/entities/misc/perks/ghostly_ghost.xml", x, y)
     local child_id2 = EntityLoad("data/entities/misc/perks/tiny_ghost_extra.xml", x, y)
     EntityAddTag(child_id, "perk_entity")
