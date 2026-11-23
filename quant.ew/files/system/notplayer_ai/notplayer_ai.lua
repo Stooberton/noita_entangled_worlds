@@ -1,3 +1,4 @@
+local body = dofile_once("mods/quant.ew/files/system/notplayer_ai/body.lua")
 local wandfinder = dofile_once("mods/quant.ew/files/system/notplayer_ai/wandfinder.lua")
 local tether = dofile_once("mods/quant.ew/files/system/player_tether/player_tether.lua")
 local spectate = dofile_once("mods/quant.ew/files/system/spectate/spectate.lua")
@@ -16,51 +17,7 @@ local state
 
 local module = {}
 
-local no_shoot_time = 100
-
-local bad_mats = {
-    "magic_liquid_random_polymorph",
-    "magic_liquid_polymorph",
-    "magic_liquid_unstable_polymorph",
-    "acid",
-    "creepy_liquid",
-    "cursed_liquid",
-    "liquid_fire",
-    "liquid_fire_weak",
-    "poison",
-    "just_death",
-    "lava",
-    "pus",
-    "material_confusion",
-    "material_darkness",
-    "mimic_liquid",
-    "void_liquid",
-    "magic_liquid_weakness",
-    --"magic_liquid_teleportation",
-    --"magic_liquid_unstable_teleportation",
-    "beer",
-    "alcohol",
-    "sima",
-    "blood_cold",
-    "juhannussima",
-    "slime",
-    "slime_yellow",
-    "slime_green",
-}
-
-local good_mats = {
-    "magic_liquid_movement_faster",
-    "magic_liquid_protection_all",
-    "magic_liquid_berserk",
-    "magic_liquid_mana_regeneration",
-    "magic_liquid_faster_levitation_and_movement",
-    "magic_liquid_hp_regeneration",
-    --"magic_liquid_invisibility",
-    "magic_liquid_faster_levitation",
-    "magic_liquid_hp_regeneration_unstable",
-}
-
-local water_mats = { "water", "swamp", "water_swamp", "water_salt", "blood", "mud", "snow" }
+local no_shoot_time = body.NO_SHOOT_TIME
 
 local ignore_spell = {
     "ANTIHEAL",
@@ -112,87 +69,6 @@ local ignore_spell = {
     "TORCH",
     "TORCH_ELECTRIC",
 }
-
--- The material lists above as sets, built on first use, so a membership test is one lookup.
-local name_sets = {}
-
-local function name_set(list)
-    local set = name_sets[list]
-    if set == nil then
-        set = {}
-        for _, name in ipairs(list) do
-            set[name] = true
-        end
-        name_sets[list] = set
-    end
-    return set
-end
-
-local function quick_inventory(entity)
-    local items
-    for _, child in ipairs(EntityGetAllChildren(entity) or {}) do
-        if EntityGetName(child) == "inventory_quick" then
-            items = child
-        end
-    end
-    return items
-end
-
--- How much of a container's contents is a material in `list`, and how much is not.
-local function material_amounts(item, list)
-    local mat = EntityGetFirstComponent(item, "MaterialInventoryComponent")
-    if mat == nil then
-        return 0, 0
-    end
-    local names = name_set(list)
-    local matching = 0
-    local other = 0
-    for id, amt in pairs(ComponentGetValue2(mat, "count_per_material_type") or {}) do
-        if amt ~= 0 then
-            if names[CellFactory_GetName(id - 1)] then
-                matching = matching + amt
-            else
-                other = other + amt
-            end
-        end
-    end
-    return matching, other
-end
-
-local function get_potions_of_type(type)
-    local potions = {}
-    local items = quick_inventory(ctx.my_player.entity)
-    if items == nil then
-        return potions
-    end
-    local is_bad = type == bad_mats
-    local is_water = type == water_mats
-    for _, item in ipairs(EntityGetAllChildren(items) or {}) do
-        if EntityHasTag(item, "potion") then
-            local total = material_amounts(item, type)
-            if total >= 500 or (is_water and total >= 100) then
-                table.insert(potions, item)
-            end
-        elseif is_bad then
-            local name = EntityGetFilename(item)
-            if
-                EntityHasTag(item, "evil_eye")
-                or EntityHasTag(item, "thunderstone")
-                or EntityHasTag(item, "normal_tablet")
-                or name == "data/entities/items/pickup/physics_die.xml"
-                or name == "data/entities/items/pickup/physics_greed_die.xml"
-            then
-                table.insert(potions, item)
-            end
-        end
-    end
-    return potions
-end
-
-local function is_potion_of_type(item, type)
-    local matching, other = material_amounts(item, type)
-    return matching >= other and matching ~= 0
-end
 
 local function combine_tables(a, b)
     if b == nil then
@@ -313,66 +189,6 @@ local function find_new_wand()
     end
 end
 
--- Whether a stain (an index into StatusEffectDataComponent.stain_effects) is strong enough to count.
--- nil when the entity has no StatusEffectDataComponent.
-local function has_stain(entity, index)
-    local com = EntityGetFirstComponentIncludingDisabled(entity, "StatusEffectDataComponent")
-    if com == nil then
-        return
-    end
-    local stains = ComponentGetValue2(com, "stain_effects")
-    return stains ~= nil and stains[index] ~= nil and stains[index] >= 0.15
-end
-
-local function has_pheremoned(entity)
-    return has_stain(entity, 17)
-end
-
-local function has_ambrosia(entity)
-    return has_stain(entity, 24)
-end
-
--- The effects of an entity's game effect children, as a set of effect names.
-local function effects_of(entity)
-    local effects = {}
-    for _, ent in ipairs(EntityGetAllChildren(entity) or {}) do
-        local com = EntityGetFirstComponent(ent, "GameEffectComponent")
-        if com ~= nil then
-            effects[ComponentGetValue2(com, "effect")] = true
-        end
-    end
-    return effects
-end
-
-local function needs_douse(entity)
-    local damage_model = EntityGetFirstComponentIncludingDisabled(entity, "DamageModelComponent")
-    local effects = effects_of(entity)
-    local prot_fire = effects.PROTECTION_FIRE == true
-    local prot_toxic = effects.PROTECTION_RADIOACTIVITY == true
-    if damage_model ~= nil then
-        local hp = ComponentGetValue2(damage_model, "hp")
-        local max_hp = ComponentGetValue2(damage_model, "max_hp")
-        if hp / max_hp <= 0.05 then
-            prot_toxic = true
-        end
-    end
-    if (effects.ON_FIRE and not prot_fire) or (effects.RADIOACTIVE and not prot_toxic) then
-        return true
-    end
-    return has_stain(entity, 8) == true
-end
-
-local function is_frozen(entity)
-    local effects = effects_of(entity)
-    return effects.FROZEN == true and not effects.PROTECTION_MELEE
-end
-
--- World position of the notplayer's hand, where shots and throws start.
-local function hand_pos()
-    local arm = EntityGetAllChildren(ctx.my_player.entity, "player_arm_r")[1]
-    return EntityGetHotspot(arm, "hand", true)
-end
-
 -- Where to aim at an entity: its hitbox center, or its position if it has no hitbox.
 local function target_center(entity)
     local x, y = EntityGetFirstHitboxCenter(entity)
@@ -396,7 +212,7 @@ local function set_aim_offset(offset)
 end
 
 local function arc_potion(world_x, world_y)
-    local ch_x, ch_y = hand_pos()
+    local ch_x, ch_y = body.HandPos()
     local dx, dy = world_x - ch_x, world_y - ch_y
 
     ComponentSetValue2(state.controlComponent, "mMousePosition", world_x, world_y)
@@ -473,7 +289,7 @@ local function aim_at(world_x, world_y)
     if state.badPotion ~= nil or state.throwWater then
         arc_potion(world_x, world_y)
     else
-        local ch_x, ch_y = hand_pos()
+        local ch_x, ch_y = body.HandPos()
         local dx, dy = world_x - ch_x, world_y - ch_y
 
         local dist = math.min(math.sqrt(dx * dx + dy * dy), 320)
@@ -493,19 +309,10 @@ local function aim_at(world_x, world_y)
     end
 end
 
--- Hold or release a ControlsComponent button ("Fire", "Left", ...). On the frame it goes
--- down (down and not was_down) also set its press frame, which is what the game reads as a press.
-local function press(button, down, was_down)
-    ComponentSetValue2(state.controlComponent, "mButtonDown" .. button, down)
-    if down and not was_down then
-        ComponentSetValue2(state.controlComponent, "mButtonFrame" .. button, GameGetFrameNum() + 1)
-    end
-end
-
 local function fire_wand(enable)
     if state.isPheromoned ~= -120 then
         if state.isPheromoned >= ComponentGetValue2(state.damageModel, "mLastDamageFrame") then
-            if has_pheremoned(ctx.my_player.entity) then
+            if body.IsCharmed(ctx.my_player.entity) then
                 enable = false
             else
                 state.isPheromoned = -120
@@ -521,17 +328,17 @@ local function fire_wand(enable)
         if state.dontThrow then
             return
         end
-        press("RightClick", true, state.throw)
-        press("Throw", true, state.throw)
+        body.Press(state, "RightClick", true, state.throw)
+        body.Press(state, "Throw", true, state.throw)
         state.throw = true
     else
         if state.waterPotion ~= nil then
             aim_at(0, 0)
             enable = true
         end
-        press("RightClick", false)
-        press("Throw", false)
-        press("Fire", enable, state.wasFiringWand)
+        body.Press(state, "RightClick", false)
+        body.Press(state, "Throw", false)
+        body.Press(state, "Fire", enable, state.wasFiringWand)
         ComponentSetValue2(state.controlComponent, "mButtonDownFire2", enable)
         if enable then
             ComponentSetValue2(state.controlComponent, "mButtonLastFrameFire", GameGetFrameNum())
@@ -566,13 +373,9 @@ local function init_state()
         LoadGameEffectEntityTo(ctx.my_player.entity, "data/entities/misc/effect_stun_protection_freeze.xml")
     end
     local children = EntityGetAllChildren(ctx.my_player.entity)
-    local items
     local attack_foot = false
     local has_electric = false
     for _, child in pairs(children or {}) do
-        if EntityGetName(child) == "inventory_quick" then
-            items = child
-        end
         if EntityHasTag(child, "attack_foot_walker") then
             attack_foot = true
         end
@@ -594,23 +397,10 @@ local function init_state()
         inv2Component = EntityGetFirstComponentIncludingDisabled(ctx.my_player.entity, "Inventory2Component"),
         dataComponent = EntityGetFirstComponentIncludingDisabled(ctx.my_player.entity, "CharacterDataComponent"),
         damageModel = damage_model,
-        items = items,
         isElectricImmune = has_electric,
-        expectedHeld = nil,
 
         dontThrow = true,
-        stopPotion = false,
-        bathe = false,
         kickMode = false,
-
-        badPotions = get_potions_of_type(bad_mats),
-        goodPotions = get_potions_of_type(good_mats),
-        waterPotions = get_potions_of_type(water_mats),
-        badPotion = nil,
-        goodPotion = nil,
-        waterPotion = nil,
-
-        hadPotion = false,
 
         attackWand = wandfinder.find_attack_wand({}),
         teleportWand = find_teleport_wand(),
@@ -653,9 +443,7 @@ local function init_state()
 
         herdId = ComponentGetValue2(genome, "herd_id"),
 
-        -- Held item and firing.
-        changedHeld = false,
-        throwWater = false,
+        -- Firing.
         throw = false,
         kickWait = 0,
         targetHasAmbrosia = false,
@@ -671,6 +459,7 @@ local function init_state()
         materialGas = -1,
         stick = false,
     }
+    body.Init(state)
     EntityAddComponent2(ctx.my_player.entity, "LuaComponent", {
         script_damage_received = "mods/quant.ew/files/system/notplayer_ai/damage_tracker.lua",
     })
@@ -778,7 +567,7 @@ local function choose_movement()
     end
     local air = ComponentGetValue2(state.damageModel, "air_in_lungs")
     local fly = ComponentGetValue2(state.dataComponent, "mFlyingTimeLeft")
-    if state.target == nil or (has_ambrosia(ctx.my_player.entity) and state.initTimer > no_shoot_time + 4) then
+    if state.target == nil or (body.HasAmbrosia(ctx.my_player.entity) and state.initTimer > no_shoot_time + 4) then
         state.controlA = false
         state.controlD = false
         state.controlW = false
@@ -834,7 +623,7 @@ local function choose_movement()
         LIM = 0
         state.giveSpace = 100
     end
-    local is_froze = is_frozen(state.target)
+    local is_froze = body.IsFrozen(state.target)
     if is_froze or state.kickMode then
         state.giveSpace = 4
     end
@@ -1097,24 +886,8 @@ local function teleport_outside_cursed()
     end
 end
 
-local function drop_water_potion()
-    state.waterPotion = nil
-    state.throwWater = false
-    state.bathe = false
-    state.changedHeld = true
-end
-
--- Hold `item`. If `field` (a state key such as "bad_potion") is empty, record the item there.
-local function hold_item(item, field)
-    state.expectedHeld = item
-    np.SetActiveHeldEntity(ctx.my_player.entity, item, false, false)
-    if field ~= nil and state[field] == nil then
-        state[field] = item
-        state.changedHeld = true
-    end
-end
-
-local function hold_something()
+-- Wand choices made each frame just before the body decides what to hold.
+local function update_wands()
     if state.initTimer == 10 then
         state.attackWand = wandfinder.find_attack_wand({ state.attackWand })
     end
@@ -1123,151 +896,6 @@ local function hold_something()
     end
     if GameGetFrameNum() % 20 == 5 then
         find_new_wand()
-    end
-    local ch_x, ch_y = EntityGetTransform(ctx.my_player.entity)
-    local inventory = EntityGetFirstComponent(ctx.my_player.entity, "Inventory2Component")
-    local holding = ComponentGetValue2(inventory, "mActualActiveItem")
-    local i = 1
-    local tablet = false
-    if state.target ~= nil then
-        local polied = EntityHasTag(state.target, "polymorphed")
-        local damage = EntityGetFirstComponentIncludingDisabled(state.target, "DamageModelComponent")
-        local in_water = ComponentGetValue2(damage, "mLiquidCount") > 20
-        for j, item in ipairs(state.badPotions) do
-            if polied and EntityHasTag(item, "normal_tablet") then
-                i = j
-                tablet = true
-                break
-            elseif in_water and EntityHasTag(item, "thunderstone") then
-                i = j
-                tablet = true
-                break
-            end
-        end
-    end
-    if state.badPotion ~= nil and (holding == nil or holding ~= state.badPotion) then
-        table.remove(state.badPotions, i)
-        state.badPotion = nil
-        state.stopPotion = true
-        state.changedHeld = true
-    end
-    if state.goodPotion ~= nil and (holding == nil or holding ~= state.goodPotion) then
-        table.remove(state.goodPotions, 1)
-        state.goodPotion = nil
-        state.stopPotion = true
-        state.bathe = true
-        state.changedHeld = true
-    end
-    local douse = needs_douse(ctx.my_player.entity)
-    local target_is_ambrosia = has_ambrosia(state.target) and not state.lastDidHit
-    if state.waterPotions[1] == nil or not is_potion_of_type(state.waterPotions[1], water_mats) then
-        table.remove(state.waterPotions, 1)
-        if state.waterPotion ~= nil then
-            drop_water_potion()
-        end
-    end
-    if
-        state.waterPotion ~= nil
-        and (
-            ((state.initTimer >= no_shoot_time and not state.lastDidHit) or not douse)
-            or (holding == nil or holding ~= state.waterPotion)
-            or (state.throwWater and not target_is_ambrosia)
-        )
-    then
-        drop_water_potion()
-    end
-
-    if GameGetFrameNum() % 120 == 40 then
-        state.bathe = false
-    end
-
-    if GameGetFrameNum() % 120 == 60 then
-        state.stopPotion = false
-    end
-    local ground_below, _, _ = RaytracePlatforms(ch_x, ch_y, ch_x, ch_y + 25)
-    local is_ambrosia = has_ambrosia(ctx.my_player.entity)
-    local can_hold_potion = state.damageType ~= 32
-    if ComponentGetValue2(state.damageModel, "mLiquidCount") == 0 then
-        can_hold_potion = true
-    elseif state.initTimer < 100 then
-        can_hold_potion = false
-    end
-
-    local has_potions = false
-    for _, ent in ipairs(state.badPotions) do
-        if EntityHasTag(ent, "potion") then
-            has_potions = true
-        end
-    end
-
-    local has_water_potion = can_hold_potion
-        and (not is_ambrosia or target_is_ambrosia)
-        and #state.waterPotions ~= 0
-        and (douse or target_is_ambrosia)
-        and (state.initTimer < no_shoot_time or state.lastDidHit or target_is_ambrosia)
-    local has_bad_potion = can_hold_potion
-        and not has_water_potion
-        and not is_ambrosia
-        and (has_potions or tablet)
-        and not state.lastDidHit
-        and ((GameGetFrameNum() % 120 > 100 and state.initTimer > 120 and not state.stopPotion) or tablet)
-    local has_good_potion = can_hold_potion
-        and not has_water_potion
-        and not is_ambrosia
-        and #state.goodPotions ~= 0
-        and not state.lastDidHit
-        and GameGetFrameNum() % 120 < 20
-        and state.initTimer > 120
-        and not state.stopPotion
-        and ground_below
-
-    if GameGetFrameNum() % 10 == 0 and state.hadPotion and not has_potions and #state.goodPotions == 0 then
-        local has_a_potion = false
-        for _, item in ipairs(EntityGetAllChildren(state.items)) do
-            if EntityHasTag(item, "potion") then
-                has_a_potion = true
-            end
-        end
-        state.hadPotion = false
-        if not has_a_potion then
-            local pity_potion = EntityLoad("data/entities/items/pickup/potion_empty.xml", 0, 0)
-            EntityAddChild(state.items, pity_potion)
-            EntitySetComponentsWithTagEnabled(pity_potion, "enabled_in_world", false)
-            EntitySetComponentsWithTagEnabled(pity_potion, "enabled_in_hand", false)
-            EntitySetComponentsWithTagEnabled(pity_potion, "enabled_in_inventory", true)
-            local item = EntityGetFirstComponentIncludingDisabled(pity_potion, "SpriteParticleEmitterComponent")
-            EntitySetComponentIsEnabled(pity_potion, item, false)
-        end
-    end
-
-    if state.expectedHeld ~= nil and state.expectedHeld ~= holding then
-        spectate.nofun = true
-        spectate.disable_throwing(true, ctx.my_player.entity)
-    end
-
-    if (has_water_potion or state.waterPotion ~= nil) and state.waterPotions[1] ~= nil then
-        hold_item(state.waterPotions[1], "waterPotion")
-        state.throwWater = target_is_ambrosia
-        if state.throwWater then
-            state.hadPotion = true
-        end
-        state.bathe = not target_is_ambrosia
-    elseif (has_bad_potion or state.badPotion ~= nil or tablet) and state.badPotions[i] ~= nil then
-        if EntityHasTag(state.badPotions[i], "potion") then
-            state.hadPotion = true
-        end
-        hold_item(state.badPotions[i], "badPotion")
-    elseif (has_good_potion or state.goodPotion ~= nil) and state.goodPotions[1] ~= nil then
-        if EntityHasTag(state.goodPotions[1], "potion") then
-            state.hadPotion = true
-        end
-        hold_item(state.goodPotions[1], "goodPotion")
-    elseif state.attackWand ~= nil then
-        hold_item(state.attackWand)
-    end
-    local holding2 = ComponentGetValue2(inventory, "mActualActiveItem")
-    if holding ~= holding2 then
-        state.changedHeld = true
     end
 end
 
@@ -1296,7 +924,7 @@ end
 local function find_target()
     local ch_x, ch_y = EntityGetTransform(ctx.my_player.entity)
     local potential_targets = EntityGetInRadiusWithTag(ch_x, ch_y, MAX_RADIUS, "ew_client") or {}
-    local x, y = hand_pos()
+    local x, y = body.HandPos()
 
     if state.target ~= nil then
         local x1, y1 = EntityGetTransform(state.target)
@@ -1329,7 +957,7 @@ local function find_target()
             end
         end
         state.lastDidHit = did_hit
-        state.targetHasAmbrosia = has_ambrosia(state.target)
+        state.targetHasAmbrosia = body.HasAmbrosia(state.target)
         state.targetIsPolied = EntityHasTag(state.target, "polymorphed")
     end
 
@@ -1345,7 +973,7 @@ local function find_target()
             then
                 goto continue
             end
-            local new_has_ambrosia = has_ambrosia(potential_target)
+            local new_has_ambrosia = body.HasAmbrosia(potential_target)
             local new_target_is_polied = EntityHasTag(state.target, "polymorphed")
             -- Take the first offset that makes this a better target. A clear line that
             -- isn't better stops the search, a blocked one tries the next offset.
@@ -1530,30 +1158,31 @@ local function update()
 
     local do_kick = state.lastLength ~= nil and state.lastLength < 100
 
-    hold_something()
+    update_wands()
+    body.HoldSomething(state)
 
-    if state.isPheromoned == -120 and has_pheremoned(ctx.my_player.entity) then
+    if state.isPheromoned == -120 and body.IsCharmed(ctx.my_player.entity) then
         state.isPheromoned = GameGetFrameNum()
     end
     if do_kick and state.kickWait + 24 < GameGetFrameNum() then
         state.kickWait = GameGetFrameNum()
-        press("Kick", true)
+        body.Press(state, "Kick", true)
     else
-        press("Kick", false)
+        body.Press(state, "Kick", false)
     end
     choose_wand_actions()
     choose_movement()
 
-    press("Left", state.controlA, state.wasA)
+    body.Press(state, "Left", state.controlA, state.wasA)
     state.wasA = state.controlA
 
-    press("Right", state.controlD, state.wasD)
+    body.Press(state, "Right", state.controlD, state.wasD)
     state.wasD = state.controlD
 
     local down = state.controlS and not state.controlW
-    press("Down", down, state.wasS)
-    press("Up", state.controlW, state.wasW)
-    press("Fly", state.controlW, state.wasW)
+    body.Press(state, "Down", down, state.wasS)
+    body.Press(state, "Up", state.controlW, state.wasW)
+    body.Press(state, "Fly", state.controlW, state.wasW)
     state.wasS = down
     state.wasW = state.controlW
     local _, y_n = EntityGetTransform(ctx.my_player.entity)
