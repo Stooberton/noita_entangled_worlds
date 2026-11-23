@@ -51,6 +51,8 @@ struct LocalDiffModelTracker {
     pending_death_notify: Vec<(EntityID, bool, WorldPos, String, Option<EntityID>)>,
     global_entities: FxHashSet<EntityID>,
     got_polied: FxHashSet<Gid>,
+    /// Facts about each tracked entity that are read once in a while, not every frame.
+    statics: FxHashMap<Lid, EntityStatics>,
 }
 
 pub(crate) struct LocalDiffModel {
@@ -269,6 +271,13 @@ impl LocalDiffModel {
 pub(crate) struct RemoteDiffModel {
     tracked: BiHashMap<Lid, EntityID>,
     entity_infos: FxHashMap<Lid, EntityInfo>,
+    /// Entities an update has named since their last full pass. Only these, the new ones and
+    /// the ones that are due (see `full_pass_due`) get a full `inner` pass.
+    dirty: FxHashSet<Lid>,
+    /// Entities whose game effects changed since they were last applied.
+    effects_dirty: FxHashSet<Lid>,
+    /// Frame of the last full pass of each entity.
+    last_full: FxHashMap<Lid, i32>,
     lid_to_gid: FxHashMap<Lid, Gid>,
     waiting_for_lid: FxHashMap<Gid, EntityID>,
     /// Entities that we want to track again. Typically when we move authority locally from a different peer.
@@ -293,6 +302,9 @@ impl RemoteDiffModel {
         Self {
             tracked: Default::default(),
             entity_infos: Default::default(),
+            dirty: Default::default(),
+            effects_dirty: Default::default(),
+            last_full: Default::default(),
             lid_to_gid: Default::default(),
             waiting_for_lid: Default::default(),
             //backtrack: Default::default(),
@@ -344,6 +356,7 @@ impl Default for LocalDiffModel {
                 pending_authority: Vec::new(),
                 pending_localize: Vec::with_capacity(4),
                 pending_death_notify: Vec::with_capacity(4),
+                statics: Default::default(),
                 global_entities: Default::default(),
                 got_polied: Default::default(),
             },
@@ -411,6 +424,16 @@ impl LocalDiffModelTracker {
             self.temporary_untrack_item(ctx, gid, lid, &mut handle)?;
             return Ok(false);
         }
+
+        let frame = handle.frame_num();
+        let statics = match self.statics.get(&lid) {
+            Some(statics) if statics.is_fresh(frame) => *statics,
+            _ => {
+                let statics = EntityStatics::read(&handle, lid)?;
+                self.statics.insert(lid, statics);
+                statics
+            }
+        };
 
         let (x, y, r, sx, sy) = entity.transform()?;
         let should_send_position = if let Some(com) =
@@ -491,16 +514,20 @@ impl LocalDiffModelTracker {
                     .try_get_first_component::<LuaComponent>(Some("disabled".into()))?
                     .is_some());
 
-        info.limbs = entity
-            .children(None)
-            .filter_map(|ent| {
-                if let Ok(limb) = ent.get_first_component::<IKLimbComponent>(None) {
-                    limb.end_position().ok()
-                } else {
-                    None
-                }
-            })
-            .collect();
+        info.limbs = if statics.has_limbs {
+            entity
+                .children(None)
+                .filter_map(|ent| {
+                    if let Ok(limb) = ent.get_first_component::<IKLimbComponent>(None) {
+                        limb.end_position().ok()
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         if let Some(worm) =
             handle.try_get_first_component::<BossDragonComponent>(ComponentTag::None)
@@ -620,18 +647,7 @@ impl LocalDiffModelTracker {
                 handle.get_current_stains()?
             };
 
-        let mut any = false;
-        for ai in handle
-            .iter_all_components_of_type_including_disabled::<AIAttackComponent>(ComponentTag::None)
-        {
-            any = any || ai.attack_ranged_aim_rotation_enabled()?;
-        }
-        for ai in handle
-            .iter_all_components_of_type_including_disabled::<AnimalAIComponent>(ComponentTag::None)
-        {
-            any = any || ai.attack_ranged_aim_rotation_enabled()?;
-        }
-        if any {
+        if statics.aim_rotation {
             if let Some(ai) = handle
                 .try_get_first_component_including_disabled::<AnimalAIComponent>(ComponentTag::None)
             {
@@ -652,10 +668,9 @@ impl LocalDiffModelTracker {
                     }
                 })
                 .collect();
-            if let Some(ai) =
-                handle.try_get_first_component::<AnimalAIComponent>(ComponentTag::None)
-                && ai.attack_ranged_use_laser_sight()?
-                && !ai.is_static_turret()?
+            if statics.laser
+                && let Some(ai) =
+                    handle.try_get_first_component::<AnimalAIComponent>(ComponentTag::None)
             {
                 info.laser = if let Some(target) = ai.m_greatest_prey()? {
                     if ![15, 16].contains(&ai.ai_state()?) {
@@ -1296,6 +1311,13 @@ impl LocalDiffModel {
         sprite_animations: &mut SpriteAnimations,
     ) -> eyre::Result<(Vec<(WorldPos, SpawnOnce)>, usize)> {
         self.update_buffer.clear();
+        // Entries of entities that were untracked since are of no use; drop them now and then.
+        if entity_manager.frame_num() % 600 == 0 {
+            let tracked = &self.tracker.tracked;
+            self.tracker
+                .statics
+                .retain(|lid, _| tracked.contains_left(lid));
+        }
         // Before any update_entity call below can report one of them picked up.
         self.upload_new_items(ctx)?;
         let (cam_x, cam_y) = entity_manager.camera_pos();
@@ -1706,6 +1728,76 @@ fn is_wand_ghost_file(filename: &str) -> bool {
         || filename == "data/entities/projectiles/deck/wand_ghost_player.xml"
 }
 
+/// Facts about an entity that its XML fixes, or that change rarely, and that cost a Lua call each
+/// to read: whether its attacks rotate with the aim, whether it uses a laser sight, whether it has
+/// limbs. Reading them for every entity on every frame was a third of the owner's calls. They are
+/// only used to skip work when the answer is "none", so a wrong guess costs at most a second of a
+/// missing detail, and they are read again every `STATICS_REFRESH_FRAMES` frames.
+#[derive(Clone, Copy)]
+struct EntityStatics {
+    /// Frame of the last read, moved back by a different amount for each entity so that the
+    /// refreshes do not all fall on one frame.
+    refreshed: i32,
+    aim_rotation: bool,
+    laser: bool,
+    has_limbs: bool,
+}
+
+const STATICS_REFRESH_FRAMES: i32 = 60;
+
+impl EntityStatics {
+    fn read(handle: &EntityHandle, lid: Lid) -> eyre::Result<Self> {
+        let entity = handle.entity();
+        let mut aim_rotation = false;
+        for ai in handle
+            .iter_all_components_of_type_including_disabled::<AIAttackComponent>(ComponentTag::None)
+        {
+            aim_rotation = aim_rotation || ai.attack_ranged_aim_rotation_enabled()?;
+        }
+        for ai in handle
+            .iter_all_components_of_type_including_disabled::<AnimalAIComponent>(ComponentTag::None)
+        {
+            aim_rotation = aim_rotation || ai.attack_ranged_aim_rotation_enabled()?;
+        }
+        let laser = match handle.try_get_first_component::<AnimalAIComponent>(ComponentTag::None) {
+            Some(ai) => ai.attack_ranged_use_laser_sight()? && !ai.is_static_turret()?,
+            None => false,
+        };
+        let has_limbs = entity
+            .children(None)
+            .any(|ent| ent.get_first_component::<IKLimbComponent>(None).is_ok());
+        Ok(Self {
+            refreshed: handle.frame_num() - (lid.0 % STATICS_REFRESH_FRAMES as u32) as i32,
+            aim_rotation,
+            laser,
+            has_limbs,
+        })
+    }
+
+    fn is_fresh(&self, frame: i32) -> bool {
+        // An age below zero means the frame counter went back, a new world: read again.
+        (0..STATICS_REFRESH_FRAMES).contains(&frame.wrapping_sub(self.refreshed))
+    }
+}
+
+/// How many frames a copy that nothing was said about may go without a full pass. Then it is
+/// brought back in line with the last state received anyway: anything the local game did to it
+/// (physics drift, an effect that ran out) is repaired within half a second.
+const CLEAN_FULL_PASS_FRAMES: i32 = 30;
+
+/// Whether a copy is due for a full pass although no update named it. `last` is the frame of its
+/// last full pass. Staggered by lid, so the copies that were created together do not all come due
+/// on the same frame; a frame counter that went back counts as due.
+fn full_pass_due(last: Option<i32>, frame: i32, lid: Lid) -> bool {
+    match last {
+        None => true,
+        Some(last) => {
+            let age = frame.wrapping_sub(last);
+            !(0..CLEAN_FULL_PASS_FRAMES + (lid.0 % 16) as i32).contains(&age)
+        }
+    }
+}
+
 /// What to do with a tracked entity that the game no longer has.
 #[derive(Debug, PartialEq, Eq)]
 enum GoneAction {
@@ -1816,12 +1908,17 @@ impl RemoteDiffModel {
     ) -> eyre::Result<()> {
         let empty_data = &mut EntityInfo::default();
         let mut ent_data = &mut EntityInfo::default();
+        // The entity the updates that follow are about, to mark it for a full pass.
+        let mut current = None;
         for entry in diff {
             match entry {
                 EntityUpdate::CurrentEntity(lid) => {
                     ent_data = self.entity_infos.get_mut(&lid).unwrap_or(empty_data);
+                    self.dirty.insert(lid);
+                    current = Some(lid);
                 }
                 EntityUpdate::LocalizeEntity(lid, peer_id) => {
+                    current = None;
                     if let Some((_, entity)) = self.tracked.remove_by_left(&lid)
                         && peer_id != my_peer_id()
                     {
@@ -1850,7 +1947,12 @@ impl RemoteDiffModel {
                 EntityUpdate::SetCost(cost) => ent_data.cost = cost,
                 EntityUpdate::SetAnimations(ani) => ent_data.animations = ani,
                 EntityUpdate::SetStains(stains) => ent_data.current_stains = stains,
-                EntityUpdate::SetGameEffects(effects) => ent_data.game_effects = effects,
+                EntityUpdate::SetGameEffects(effects) => {
+                    ent_data.game_effects = effects;
+                    if let Some(lid) = current {
+                        self.effects_dirty.insert(lid);
+                    }
+                }
                 EntityUpdate::SetAiState(state) => ent_data.ai_state = state,
                 EntityUpdate::SetWand(wand) => ent_data.wand = wand,
                 EntityUpdate::SetWandRotation(rot) => ent_data.wand_rotation = rot,
@@ -1872,6 +1974,7 @@ impl RemoteDiffModel {
         lid: &Lid,
         handle: &mut EntityHandle,
         sprite_animations: &mut SpriteAnimations,
+        apply_effects: bool,
     ) -> eyre::Result<Option<Lid>> {
         let entity = handle.entity();
         // Both halves are about items, but `&&` binds tighter than `||`, so the
@@ -2117,7 +2220,12 @@ impl RemoteDiffModel {
             }
         }
 
-        entity.set_game_effects(&entity_info.game_effects)?;
+        // Reading the effects that are there, and comparing them with the list, costs more than
+        // anything else here, and the list almost never changes: only when it did, or on a
+        // safety pass.
+        if apply_effects {
+            entity.set_game_effects(&entity_info.game_effects)?;
+        }
 
         if handle
             .get_var(const { VarName::from_str("rolling") })
@@ -2289,6 +2397,51 @@ impl RemoteDiffModel {
         Ok(())
     }
 
+    /// What an entity gets when it does not get a full pass: its position, from the last one
+    /// received, and a narrow hp correction.
+    fn cheap_pass(entity_info: &EntityInfo, handle: &mut EntityHandle) -> eyre::Result<()> {
+        let entity = handle.entity();
+        if entity_info.phys.is_empty()
+            || (entity_info.is_enabled
+                && handle.has_tag(const { CachedTag::from_tag("boss_centipede") }))
+        {
+            let should_send_position = if let Some(com) =
+                handle.try_get_first_component::<ItemComponent>(ComponentTag::None)
+            {
+                !com.play_hover_animation()?
+            } else {
+                true
+            };
+            let should_send_rotation = if let Some(com) =
+                handle.try_get_first_component::<ItemComponent>(ComponentTag::None)
+            {
+                !com.play_spinning_animation()? || com.play_hover_animation()?
+            } else {
+                true
+            };
+            if should_send_rotation && should_send_position {
+                entity.set_position(
+                    entity_info.x as f64,
+                    entity_info.y as f64,
+                    Some(entity_info.r as f64),
+                )?;
+            } else if should_send_position {
+                entity.set_position(entity_info.x as f64, entity_info.y as f64, None)?;
+            } else if should_send_rotation {
+                let (x, y) = entity.position()?;
+                entity.set_position(x, y, Some(entity_info.r as f64))?;
+            }
+        }
+        // The point of keeping this branch cheap is that it still runs when there is no budget for
+        // `inner`, and a copy whose hp never moves is the visible half of that. Reported rather
+        // than propagated, as the full pass does with `inner`: one entity with a stale damage
+        // model must not cost the peers behind it their whole frame.
+        if let Err(s) = Self::apply_pending_hp(entity_info, handle) {
+            print_error(s)?
+        }
+        Ok(())
+    }
+
     /// Returns where the next call should resume, and whether this one ran over
     /// its own budget.
     pub(crate) fn apply_entities(
@@ -2302,6 +2455,7 @@ impl RemoteDiffModel {
         // Measured from entry rather than from frame start, so that the phases
         // ahead of this one cannot leave it with nothing.
         let tmr = Instant::now();
+        let frame = entity_manager.frame_num();
         let mut to_remove = Vec::new();
         let l = self.entity_infos.len();
         let mut end = None;
@@ -2311,60 +2465,35 @@ impl RemoteDiffModel {
             match self.tracked.get_by_left(lid) {
                 Some(entity) if entity.is_alive() => {
                     let mut handle = entity_manager.handle(*entity)?;
-                    if cheap {
-                        if end.is_none() && start <= i {
+                    // A pass that is skipped for lack of budget must not use up the mark.
+                    let marked = !cheap && self.dirty.contains(lid);
+                    let full = !cheap
+                        && (marked
+                            || handle
+                                .get_var(const { VarName::from_str("rolling") })
+                                .is_some()
+                            || full_pass_due(self.last_full.get(lid).copied(), frame, *lid));
+                    if !full {
+                        if cheap && end.is_none() && start <= i {
                             end = Some(i);
                         }
-                        if entity_info.phys.is_empty()
-                            || (entity_info.is_enabled
-                                && handle.has_tag(const { CachedTag::from_tag("boss_centipede") }))
-                        {
-                            let should_send_position = if let Some(com) =
-                                handle.try_get_first_component::<ItemComponent>(ComponentTag::None)
-                            {
-                                !com.play_hover_animation()?
-                            } else {
-                                true
-                            };
-                            let should_send_rotation = if let Some(com) =
-                                handle.try_get_first_component::<ItemComponent>(ComponentTag::None)
-                            {
-                                !com.play_spinning_animation()? || com.play_hover_animation()?
-                            } else {
-                                true
-                            };
-                            if should_send_rotation && should_send_position {
-                                entity.set_position(
-                                    entity_info.x as f64,
-                                    entity_info.y as f64,
-                                    Some(entity_info.r as f64),
-                                )?;
-                            } else if should_send_position {
-                                entity.set_position(
-                                    entity_info.x as f64,
-                                    entity_info.y as f64,
-                                    None,
-                                )?;
-                            } else if should_send_rotation {
-                                let (x, y) = entity.position()?;
-                                entity.set_position(x, y, Some(entity_info.r as f64))?;
-                            }
-                        }
-                        // The point of keeping this branch cheap is that it still
-                        // runs when there is no budget for `inner`, and a copy
-                        // whose hp never moves is the visible half of that.
-                        // Reported rather than propagated, as the full pass does
-                        // with `inner`: one entity with a stale damage model must
-                        // not cost the peers behind it their whole frame.
-                        if let Err(s) = Self::apply_pending_hp(entity_info, &handle) {
-                            print_error(s)?
-                        }
+                        Self::cheap_pass(entity_info, &mut handle)?;
                     } else {
-                        match self.inner(ctx, entity_info, lid, &mut handle, sprite_animations) {
+                        self.dirty.remove(lid);
+                        let apply_effects = self.effects_dirty.remove(lid) || !marked;
+                        match self.inner(
+                            ctx,
+                            entity_info,
+                            lid,
+                            &mut handle,
+                            sprite_animations,
+                            apply_effects,
+                        ) {
                             Ok(Some(lid)) => to_remove.push(lid),
                             Err(s) => print_error(s)?,
                             _ => {}
                         }
+                        self.last_full.insert(*lid, frame);
                     }
                 }
                 _ => {
@@ -2394,6 +2523,10 @@ impl RemoteDiffModel {
                                 entity_manager,
                             )?;
                             self.tracked.insert(*lid, entity);
+                            self.last_full.remove(lid);
+                            self.dirty.insert(*lid);
+                            // Its first pass has to apply the effects it was created with.
+                            self.effects_dirty.insert(*lid);
                         }
                     }
                 }
@@ -2402,6 +2535,13 @@ impl RemoteDiffModel {
         for lid in to_remove {
             self.grab_request.push(lid);
             self.entity_infos.remove(&lid);
+        }
+        // Marks of entities that are gone are of no use; drop them now and then.
+        if frame % 600 == 0 {
+            let infos = &self.entity_infos;
+            self.dirty.retain(|lid| infos.contains_key(lid));
+            self.effects_dirty.retain(|lid| infos.contains_key(lid));
+            self.last_full.retain(|lid, _| infos.contains_key(lid));
         }
         Ok((end.unwrap_or(0), tmr.elapsed().as_micros() > budget_us))
     }
@@ -3248,7 +3388,68 @@ fn sun(handle: &mut EntityHandle, counter: u8) -> eyre::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GoneAction, RemoteDiffModel, gone_action, moved_beyond};
+    use super::{
+        EntityStatics, GoneAction, Lid, RemoteDiffModel, full_pass_due, gone_action, moved_beyond,
+    };
+
+    #[test]
+    fn an_update_marks_its_entity_for_a_full_pass_and_effects_only_when_they_change() {
+        use noita_api::EntityManager;
+        use shared::{PeerId, des::EntityUpdate};
+        let mut model = RemoteDiffModel::new(PeerId(7));
+        let mut manager = EntityManager::default();
+        let (a, b) = (Lid(1), Lid(2));
+        model.entity_infos.insert(a, Default::default());
+        model.entity_infos.insert(b, Default::default());
+
+        model
+            .apply_diff(
+                vec![
+                    EntityUpdate::CurrentEntity(a),
+                    EntityUpdate::SetHp(3.0),
+                    EntityUpdate::CurrentEntity(b),
+                    EntityUpdate::SetGameEffects(Vec::new()),
+                ],
+                &mut manager,
+            )
+            .unwrap();
+
+        assert!(model.dirty.contains(&a) && model.dirty.contains(&b));
+        // Only the entity whose effects were in the update gets them applied again.
+        assert!(!model.effects_dirty.contains(&a));
+        assert!(model.effects_dirty.contains(&b));
+        assert_eq!(model.entity_infos[&a].hp, 3.0);
+    }
+
+    #[test]
+    fn a_copy_nothing_was_said_about_is_brought_up_to_date_now_and_then() {
+        // Never had a full pass: due at once.
+        assert!(full_pass_due(None, 1000, Lid(0)));
+        // Just had one.
+        assert!(!full_pass_due(Some(1000), 1000, Lid(0)));
+        assert!(!full_pass_due(Some(1000), 1029, Lid(0)));
+        // Due after the interval, later for some lids so that they do not come together.
+        assert!(full_pass_due(Some(1000), 1030, Lid(0)));
+        assert!(!full_pass_due(Some(1000), 1030, Lid(15)));
+        assert!(full_pass_due(Some(1000), 1045, Lid(15)));
+        // The frame counter went back (a new world): due.
+        assert!(full_pass_due(Some(1000), 5, Lid(0)));
+    }
+
+    #[test]
+    fn statics_are_read_again_after_the_refresh_interval() {
+        let statics = EntityStatics {
+            refreshed: 100,
+            aim_rotation: false,
+            laser: false,
+            has_limbs: false,
+        };
+        assert!(statics.is_fresh(100));
+        assert!(statics.is_fresh(159));
+        assert!(!statics.is_fresh(160));
+        // The frame counter went back: read again.
+        assert!(!statics.is_fresh(5));
+    }
 
     #[test]
     fn moved_beyond_uses_the_deadband_on_each_axis() {
