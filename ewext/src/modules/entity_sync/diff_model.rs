@@ -1434,22 +1434,30 @@ impl LocalDiffModel {
                         &mut had_any_delta,
                         lid,
                     );
+                    // `diff` writes the new value into `last`, so it has to get a place that is
+                    // copied back: `&mut (last.x, last.y)` would be a temporary, `last` would keep
+                    // its first-seen position, and every entity that ever moved would re-send its
+                    // position and velocity every frame.
+                    let mut last_pos = (last.x, last.y);
                     diff(
                         &(current.x, current.y),
-                        &mut (last.x, last.y),
+                        &mut last_pos,
                         || EntityUpdate::SetPosition(current.x, current.y),
                         &mut self.update_buffer,
                         &mut had_any_delta,
                         lid,
                     );
+                    (last.x, last.y) = last_pos;
+                    let mut last_vel = (last.vx, last.vy);
                     diff(
                         &(current.vx, current.vy),
-                        &mut (last.vx, last.vy),
+                        &mut last_vel,
                         || EntityUpdate::SetVelocity(current.vx, current.vy),
                         &mut self.update_buffer,
                         &mut had_any_delta,
                         lid,
                     );
+                    (last.vx, last.vy) = last_vel;
                     diff(
                         &current.hp,
                         &mut last.hp,
