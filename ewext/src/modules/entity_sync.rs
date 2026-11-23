@@ -617,6 +617,7 @@ impl Module for EntitySync {
     fn on_world_update(&mut self, ctx: &mut ModuleCtx) -> eyre::Result<()> {
         let start = std::time::Instant::now();
         self.entity_manager.init_pos()?;
+        self.entity_manager.prune_dead_step(8);
         self.entity_manager.init_frame_num()?;
         let (x, y) = self.entity_manager.camera_pos();
         let pos = WorldPos::from_f64(x, y);
