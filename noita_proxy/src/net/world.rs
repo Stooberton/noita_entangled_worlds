@@ -207,6 +207,9 @@ pub(crate) struct WorldManager {
     /// authority left without handing its copy back. A grant for one of these carries no data, so
     /// the new authority keeps its own copy (current if it was listening) and stores that instead.
     stale_storage: FxHashSet<ChunkCoord>,
+    /// Host only: for a priority transfer in progress, the authority it is being taken from. The
+    /// map already names the new authority, but that peer's final copy still has to be stored.
+    transfer_from: FxHashMap<ChunkCoord, OmniPeerId>,
     explosion_pointer: FxHashMap<ChunkCoord, Vec<usize>>,
     explosion_data: Vec<(usize, usize, ExTarget, u64)>,
     explosion_heap: Vec<ExplosionData>,
@@ -286,6 +289,7 @@ impl WorldManager {
                     materials: Default::default(),
                     is_storage_recent: Default::default(),
                     stale_storage: Default::default(),
+                    transfer_from: Default::default(),
                     explosion_pointer: Default::default(),
                     explosion_data: Default::default(),
                     explosion_heap: Default::default(),
@@ -319,6 +323,7 @@ impl WorldManager {
                     materials: Default::default(),
                     is_storage_recent: Default::default(),
                     stale_storage: Default::default(),
+                    transfer_from: Default::default(),
                     explosion_pointer: Default::default(),
                     explosion_data: Default::default(),
                     explosion_heap: Default::default(),
@@ -661,6 +666,7 @@ impl WorldManager {
         self.outbound_model.reset();
         self.chunk_storage.clear();
         self.stale_storage.clear();
+        self.transfer_from.clear();
         self.authority_map.clear();
         self.chunk_last_update.clear();
         self.chunk_state.clear();
@@ -736,6 +742,7 @@ impl WorldManager {
         current_authority: OmniPeerId,
     ) {
         self.authority_map.insert(chunk, (source, priority));
+        self.transfer_from.insert(chunk, current_authority);
         self.emit_msg(
             Destination::Peer(source),
             WorldNetMessage::GetAuthorityFrom {
@@ -884,6 +891,10 @@ impl WorldManager {
                     let _ = self.tx.send((chunk, chunk_data.clone()));
                     self.chunk_storage.insert(chunk, chunk_data);
                     self.stale_storage.remove(&chunk);
+                    // After a successful transfer the old authority sends its copy this way.
+                    if self.transfer_from.get(&chunk) == Some(&source) {
+                        self.transfer_from.remove(&chunk);
+                    }
                     if let Some(p) = priority {
                         self.cut_through_world_explosion_chunk(chunk);
                         self.emit_got_authority(chunk, source, p)
@@ -907,12 +918,25 @@ impl WorldManager {
                 if let Some(state) = self.authority_map.get(&chunk)
                     && state.0 != source
                 {
+                    // The authority a transfer is taking the chunk from may unload it before the
+                    // transfer reaches it. Its copy is then the newest there is: store it, or the
+                    // new authority is later granted an older one. The map keeps the new authority.
+                    if self.transfer_from.get(&chunk) == Some(&source) {
+                        self.transfer_from.remove(&chunk);
+                        if let Some(chunk_data) = chunk_data {
+                            let _ = self.tx.send((chunk, chunk_data.clone()));
+                            self.chunk_storage.insert(chunk, chunk_data);
+                            self.stale_storage.remove(&chunk);
+                        }
+                        return;
+                    }
                     debug!(
                         "{source} sent RelinquishAuthority for {chunk:?}, but isn't currently an authority"
                     );
                     return;
                 }
                 self.authority_map.remove(&chunk);
+                self.transfer_from.remove(&chunk);
                 if let Some(chunk_data) = chunk_data {
                     let _ = self.tx.send((chunk, chunk_data.clone()));
                     self.chunk_storage.insert(chunk, chunk_data);
@@ -1238,6 +1262,7 @@ impl WorldManager {
             }
         }
         self.authority_map.retain(|_, peer| peer.0 != source);
+        self.transfer_from.retain(|_, from| *from != source);
 
         for message in pending_messages {
             self.emit_msg(Destination::Broadcast, message)
@@ -3483,4 +3508,66 @@ fn grant_after_authority_left_keeps_the_requesters_copy() {
         },
     );
     assert_eq!(granted_data(world.get_emitted_msgs()), Some(true));
+}
+
+#[cfg(test)]
+#[test]
+#[serial]
+fn final_copy_of_the_old_authority_is_kept_during_a_transfer() {
+    let (mut world, _, _, _, _) =
+        WorldManager::new(true, OmniPeerId(0), SaveState::new("/tmp/ew_tmp_save"));
+    let chunk = ChunkCoord(4, 4);
+    let old = OmniPeerId(5);
+    let new = OmniPeerId(6);
+    let world_num = world.world_num;
+    world.authority_map.insert(chunk, (old, 2));
+
+    // A closer player takes the chunk over; the map names it at once.
+    world.handle_msg(
+        new,
+        WorldNetMessage::RequestAuthority {
+            chunk,
+            priority: 0,
+            can_wait: false,
+        },
+    );
+    assert_eq!(world.authority_map.get(&chunk).map(|a| a.0), Some(new));
+    // The old authority unloads the chunk before the transfer reaches it.
+    world.handle_msg(
+        old,
+        WorldNetMessage::RelinquishAuthority {
+            chunk,
+            chunk_data: Some(ChunkData::new(1)),
+            world_num,
+        },
+    );
+    assert!(world.chunk_storage.contains_key(&chunk));
+    assert_eq!(world.authority_map.get(&chunk).map(|a| a.0), Some(new));
+
+    // The transfer fails, the new authority asks again and gets that final copy.
+    world.handle_msg(
+        new,
+        WorldNetMessage::RelinquishAuthority {
+            chunk,
+            chunk_data: None,
+            world_num,
+        },
+    );
+    world.get_emitted_msgs();
+    world.handle_msg(
+        new,
+        WorldNetMessage::RequestAuthority {
+            chunk,
+            priority: 0,
+            can_wait: true,
+        },
+    );
+    let got = world
+        .get_emitted_msgs()
+        .into_iter()
+        .find_map(|m| match m.msg {
+            WorldNetMessage::GotAuthority { chunk_data, .. } => Some(chunk_data.is_some()),
+            _ => None,
+        });
+    assert_eq!(got, Some(true));
 }
