@@ -541,7 +541,11 @@ local function on_world_pre_update_inner()
         player_fns.respawn_if_necessary()
     end
 
-    local sha_check = GameGetFrameNum() % 5 == 0 and inventory_helper.has_inventory_changed(ctx.my_player)
+    -- Keep the hash current while the inventory is open, but do not send on it: every spell drag
+    -- changes it, and each send makes every peer rebuild all of this player's puppet items. Closing
+    -- the inventory sets inventory_maybe_just_changed, which sends the final state once.
+    local inventory_changed = GameGetFrameNum() % 5 == 0 and inventory_helper.has_inventory_changed(ctx.my_player)
+    local sha_check = inventory_changed and not ctx.is_inventory_open
     if
         ctx.events.new_player_just_connected
         or ctx.events.inventory_maybe_just_changed
