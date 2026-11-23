@@ -112,6 +112,13 @@ function module.on_new_player_seen(new_playerdata, player_count)
 end
 
 function module.on_client_spawned(peer_id, playerdata)
+    -- The puppet's hp is -1 and only the owner's game decides if the player dies. Without this a
+    -- hit on the host's copy of the puppet (the ew_immortal script is only added on clients)
+    -- killed it, and it respawned at the start with its inventory rebuilt.
+    local damage_model = EntityGetFirstComponentIncludingDisabled(playerdata.entity, "DamageModelComponent")
+    if damage_model ~= nil then
+        ComponentSetValue2(damage_model, "wait_for_kill_flag_on_death", true)
+    end
     EntityAddComponent2(
         playerdata.entity,
         "LuaComponent",

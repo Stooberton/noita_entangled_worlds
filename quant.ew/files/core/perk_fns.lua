@@ -212,6 +212,10 @@ function perk_fns.update_perks(perk_data, player_data)
                 player_data.twwe = nil
                 wait_for_globals = GameGetFrameNum() + 60 * 60 * 20
                 EntityKill(entity)
+                -- The puppet is replaced by a new one, which gets every perk from the next perks
+                -- message. Stop here: the rest of the loop would give perks to an entity that is
+                -- about to die, and write the perk counts onto it.
+                return
             end
         end
         ::continue::

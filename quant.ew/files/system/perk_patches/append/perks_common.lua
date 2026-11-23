@@ -61,6 +61,22 @@ patch_perk_2("REVENGE_RATS", function(entity_perk_item, entity_who_picked, item_
     EntityAddComponent = func
 end)
 
+-- Like REVENGE_RATS above: the damage script is added to the player only, not to its puppets.
+-- Otherwise every peer's copy of a puppet fires the revenge when the puppet is hit.
+for _, perk_id in ipairs({ "REVENGE_EXPLOSION", "REVENGE_TENTACLE", "REVENGE_BULLET" }) do
+    patch_perk_2(perk_id, function(entity_perk_item, entity_who_picked, item_name, pickup_count, orig_fn)
+        local func = EntityAddComponent
+        if not EntityHasTag(entity_who_picked, "player_unit") then
+            function EntityAddComponent() end
+        end
+        local ok, err = pcall(orig_fn, entity_perk_item, entity_who_picked, item_name, pickup_count)
+        EntityAddComponent = func
+        if not ok then
+            error(err, 0)
+        end
+    end)
+end
+
 patch_perk_2("VOMIT_RATS", function(entity_perk_item, entity_who_picked, item_name, pickup_count, orig_fn)
     local func = EntityLoad
     if not EntityHasTag(entity_who_picked, "player_unit") then

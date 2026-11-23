@@ -28,6 +28,9 @@ function damage_received(damage, message, entity_thats_responsible, is_fatal, pr
     end
     if dtypes == 1 and gid ~= nil and ComponentGetValue2(gid, "value_bool") then
         -- Damage the client
-        CrossCall("ew_ds_client_damaged", EntityGetName(entity_id), damage, message)
+        -- A polymorphed puppet and the notplayer are named peer_id .. "?", and the receiver
+        -- compares the plain peer id.
+        local target_peer = string.gsub(EntityGetName(entity_id), "%?$", "")
+        CrossCall("ew_ds_client_damaged", target_peer, damage, message)
     end
 end
