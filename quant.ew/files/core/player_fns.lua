@@ -74,6 +74,69 @@ local Controls = ffi.typeof("Controls")
 local CharacterPos = ffi.typeof("CharacterPos")
 local FireWand = ffi.typeof("FireWand")
 
+-- puppet input helpers (begin)
+-- Each button: its key in the input message and the end of the ControlsComponent field names.
+local BUTTONS = {
+    { "kick", "Kick" },
+    { "fire", "Fire" },
+    { "fire2", "Fire2" },
+    { "action", "Action" },
+    { "interact", "Interact" },
+    { "left", "Left" },
+    { "right", "Right" },
+    { "up", "Up" },
+    { "down", "Down" },
+    { "jump", "Jump" },
+    { "fly", "Fly" },
+    { "leftClick", "LeftClick" },
+    { "rightClick", "RightClick" },
+}
+for _, button in ipairs(BUTTONS) do
+    button[3] = "mButtonDown" .. button[2]
+    button[4] = "mButtonFrame" .. button[2]
+end
+
+-- How long what is read from a puppet's entity is trusted before it is read again.
+local PUPPET_CACHE_FRAMES = 30
+
+-- Moves the puppet's cursor entities to where the player's cursor is. The children are looked up
+-- again every 30 frames, and when one of them is gone.
+local function move_cursors(player_data, message)
+    local entity = player_data.entity
+    local frame = GameGetFrameNum()
+    local cache = player_data.cursor_children
+    local valid = cache ~= nil and cache.entity == entity and frame >= cache.frame and frame - cache.frame < PUPPET_CACHE_FRAMES
+    if valid then
+        for _, child in ipairs(cache.cursors) do
+            valid = valid and EntityGetIsAlive(child)
+        end
+        for _, child in ipairs(cache.notcursors) do
+            valid = valid and EntityGetIsAlive(child)
+        end
+    end
+    if not valid then
+        cache = { entity = entity, frame = frame, cursors = {}, notcursors = {} }
+        for _, child in ipairs(EntityGetAllChildren(entity) or {}) do
+            local name = EntityGetName(child)
+            if name == "notcursor" then
+                table.insert(cache.notcursors, child)
+            elseif name == "cursor" then
+                table.insert(cache.cursors, child)
+            end
+        end
+        player_data.cursor_children = cache
+    end
+    for _, child in ipairs(cache.notcursors) do
+        EntityApplyTransform(child, message.mouse_x, message.mouse_y)
+    end
+    for _, child in ipairs(cache.cursors) do
+        player_data.mouse_x = message.my_x
+        player_data.mouse_y = message.my_y
+        EntityApplyTransform(child, message.my_x, message.my_y)
+    end
+end
+-- puppet input helpers (end)
+
 local player_fns = {
     deserialize_inputs = function(message, player_data)
         if player_data ~= nil and player_data.entity ~= nil and EntityGetIsAlive(player_data.entity) then
@@ -82,162 +145,24 @@ local player_fns = {
             local controls_data = player_data.controls
             local controlsComp = EntityGetFirstComponentIncludingDisabled(player_data.entity, "ControlsComponent")
 
-            if message.kick then
-                ComponentSetValue2(controlsComp, "mButtonDownKick", true)
-                if not controls_data.kick then
-                    ComponentSetValue2(controlsComp, "mButtonFrameKick", GameGetFrameNum() + 1)
+            -- Thrown items are not synced from the buttons, they are handled by item_sync.
+            local frame = GameGetFrameNum()
+            for _, button in ipairs(BUTTONS) do
+                local key = button[1]
+                if message[key] then
+                    ComponentSetValue2(controlsComp, button[3], true)
+                    if not controls_data[key] then
+                        ComponentSetValue2(controlsComp, button[4], frame + 1)
+                    end
+                    if key == "fire" then
+                        ComponentSetValue2(controlsComp, "mButtonLastFrameFire", frame)
+                    end
+                    controls_data[key] = true
+                elseif controls_data[key] then
+                    -- A button that was not down and is not down needs no write.
+                    ComponentSetValue2(controlsComp, button[3], false)
+                    controls_data[key] = false
                 end
-                controls_data.kick = true
-            else
-                ComponentSetValue2(controlsComp, "mButtonDownKick", false)
-                controls_data.kick = false
-            end
-
-            --EntityHelper.BlockFiring(data.players[tostring(user)].entity, true)
-
-            if message.fire then
-                ComponentSetValue2(controlsComp, "mButtonDownFire", true)
-                if not controls_data.fire then
-                    ComponentSetValue2(controlsComp, "mButtonFrameFire", GameGetFrameNum() + 1)
-                end
-                ComponentSetValue2(controlsComp, "mButtonLastFrameFire", GameGetFrameNum())
-                controls_data.fire = true
-            else
-                ComponentSetValue2(controlsComp, "mButtonDownFire", false)
-                controls_data.fire = false
-            end
-
-            if message.fire2 then
-                ComponentSetValue2(controlsComp, "mButtonDownFire2", true)
-                if not controls_data.fire2 then
-                    ComponentSetValue2(controlsComp, "mButtonFrameFire2", GameGetFrameNum() + 1)
-                end
-                controls_data.fire2 = true
-            else
-                ComponentSetValue2(controlsComp, "mButtonDownFire2", false)
-                controls_data.fire2 = false
-            end
-
-            if message.action then
-                ComponentSetValue2(controlsComp, "mButtonDownAction", true)
-                if not controls_data.action then
-                    ComponentSetValue2(controlsComp, "mButtonFrameAction", GameGetFrameNum() + 1)
-                end
-                controls_data.action = true
-            else
-                ComponentSetValue2(controlsComp, "mButtonDownAction", false)
-                controls_data.action = false
-            end
-
-            -- Do not sync this one, as thrown items are handled by item_sync
-            -- if(message.throw)then
-            --     ComponentSetValue2(controlsComp, "mButtonDownThrow", true)
-            --     if (not controls_data.throw) then
-            --         ComponentSetValue2(controlsComp, "mButtonFrameThrow", GameGetFrameNum() + 1)
-            --     end
-            --     controls_data.throw = true
-            -- else
-            --     ComponentSetValue2(controlsComp, "mButtonDownThrow", false)
-            --     controls_data.throw = false
-            -- end
-
-            if message.interact then
-                ComponentSetValue2(controlsComp, "mButtonDownInteract", true)
-                if not controls_data.interact then
-                    ComponentSetValue2(controlsComp, "mButtonFrameInteract", GameGetFrameNum() + 1)
-                end
-                controls_data.interact = true
-            else
-                ComponentSetValue2(controlsComp, "mButtonDownInteract", false)
-                controls_data.interact = false
-            end
-
-            if message.left then
-                ComponentSetValue2(controlsComp, "mButtonDownLeft", true)
-                if not controls_data.left then
-                    ComponentSetValue2(controlsComp, "mButtonFrameLeft", GameGetFrameNum() + 1)
-                end
-                controls_data.left = true
-            else
-                ComponentSetValue2(controlsComp, "mButtonDownLeft", false)
-                controls_data.left = false
-            end
-
-            if message.right then
-                ComponentSetValue2(controlsComp, "mButtonDownRight", true)
-                if not controls_data.right then
-                    ComponentSetValue2(controlsComp, "mButtonFrameRight", GameGetFrameNum() + 1)
-                end
-                controls_data.right = true
-            else
-                ComponentSetValue2(controlsComp, "mButtonDownRight", false)
-                controls_data.right = false
-            end
-
-            if message.up then
-                ComponentSetValue2(controlsComp, "mButtonDownUp", true)
-                if not controls_data.up then
-                    ComponentSetValue2(controlsComp, "mButtonFrameUp", GameGetFrameNum() + 1)
-                end
-                controls_data.up = true
-            else
-                ComponentSetValue2(controlsComp, "mButtonDownUp", false)
-                controls_data.up = false
-            end
-
-            if message.down then
-                ComponentSetValue2(controlsComp, "mButtonDownDown", true)
-                if not controls_data.down then
-                    ComponentSetValue2(controlsComp, "mButtonFrameDown", GameGetFrameNum() + 1)
-                end
-                controls_data.down = true
-            else
-                ComponentSetValue2(controlsComp, "mButtonDownDown", false)
-                controls_data.down = false
-            end
-
-            if message.jump then
-                ComponentSetValue2(controlsComp, "mButtonDownJump", true)
-                if not controls_data.jump then
-                    ComponentSetValue2(controlsComp, "mButtonFrameJump", GameGetFrameNum() + 1)
-                end
-                controls_data.jump = true
-            else
-                ComponentSetValue2(controlsComp, "mButtonDownJump", false)
-                controls_data.jump = false
-            end
-
-            if message.fly then
-                ComponentSetValue2(controlsComp, "mButtonDownFly", true)
-                if not controls_data.fly then
-                    ComponentSetValue2(controlsComp, "mButtonFrameFly", GameGetFrameNum() + 1)
-                end
-                controls_data.fly = true
-            else
-                ComponentSetValue2(controlsComp, "mButtonDownFly", false)
-                controls_data.fly = false
-            end
-
-            if message.leftClick then
-                ComponentSetValue2(controlsComp, "mButtonDownLeftClick", true)
-                if not controls_data.leftClick then
-                    ComponentSetValue2(controlsComp, "mButtonFrameLeftClick", GameGetFrameNum() + 1)
-                end
-                controls_data.leftClick = true
-            else
-                ComponentSetValue2(controlsComp, "mButtonDownLeftClick", false)
-                controls_data.leftClick = false
-            end
-
-            if message.rightClick then
-                ComponentSetValue2(controlsComp, "mButtonDownRightClick", true)
-                if not controls_data.rightClick then
-                    ComponentSetValue2(controlsComp, "mButtonFrameRightClick", GameGetFrameNum() + 1)
-                end
-                controls_data.rightClick = true
-            else
-                ComponentSetValue2(controlsComp, "mButtonDownRightClick", false)
-                controls_data.rightClick = false
             end
 
             --[[
@@ -267,15 +192,7 @@ local player_fns = {
             end
             ComponentSetValue2(controlsComp, "mMousePosition", message.mouse_x, message.mouse_y)
 
-            for _, child in ipairs(EntityGetAllChildren(player_data.entity) or {}) do
-                if EntityGetName(child) == "notcursor" then
-                    EntityApplyTransform(child, message.mouse_x, message.mouse_y)
-                elseif EntityGetName(child) == "cursor" then
-                    player_data.mouse_x = message.my_x
-                    player_data.mouse_y = message.my_y
-                    EntityApplyTransform(child, message.my_x, message.my_y)
-                end
-            end
+            move_cursors(player_data, message)
             if message.host_frame_num ~= nil then
                 ctx.host_frame_num = message.host_frame_num
             end
@@ -486,20 +403,35 @@ function player_fns.deserialize_position(message, phys_infos, player_data)
     end
     local entity = player_data.entity
     local character_data = EntityGetFirstComponentIncludingDisabled(entity, "CharacterDataComponent")
-    local velocity_comp = EntityGetFirstComponentIncludingDisabled(entity, "VelocityComponent")
-    local platforming_comp = EntityGetFirstComponentIncludingDisabled(entity, "CharacterPlatformingComponent")
 
-    ComponentSetValue2(platforming_comp, "run_velocity", 0)
-    ComponentSetValue2(platforming_comp, "fly_velocity_x", 0)
-    ComponentSetValue2(platforming_comp, "fly_speed_max_up", 0)
-    ComponentSetValue2(platforming_comp, "fly_speed_max_down", 0)
-    ComponentSetValue2(platforming_comp, "jump_velocity_x", 0)
-    ComponentSetValue2(platforming_comp, "jump_velocity_y", 0)
-    ComponentSetValue2(platforming_comp, "fly_speed_mult", 0)
-    ComponentSetValue2(platforming_comp, "fly_speed_change_spd", 0)
-    ComponentSetValue2(platforming_comp, "mIsPrecisionJumping", false)
+    -- The puppet is moved by the positions it is sent, not by its own movement, so these are kept at
+    -- zero. They are constants, but a perk that is applied to the puppet can change them, so they are
+    -- set again when the puppet is new, when its perks changed, and every 30 frames.
+    local frame = GameGetFrameNum()
+    local enforced = player_data.puppet_constants
+    if
+        enforced == nil
+        or enforced.entity ~= entity
+        or enforced.perks ~= player_data.applied_perks
+        or frame < enforced.frame
+        or frame - enforced.frame >= PUPPET_CACHE_FRAMES
+    then
+        local velocity_comp = EntityGetFirstComponentIncludingDisabled(entity, "VelocityComponent")
+        local platforming_comp = EntityGetFirstComponentIncludingDisabled(entity, "CharacterPlatformingComponent")
 
-    ComponentSetValue2(velocity_comp, "gravity_y", 0)
+        ComponentSetValue2(platforming_comp, "run_velocity", 0)
+        ComponentSetValue2(platforming_comp, "fly_velocity_x", 0)
+        ComponentSetValue2(platforming_comp, "fly_speed_max_up", 0)
+        ComponentSetValue2(platforming_comp, "fly_speed_max_down", 0)
+        ComponentSetValue2(platforming_comp, "jump_velocity_x", 0)
+        ComponentSetValue2(platforming_comp, "jump_velocity_y", 0)
+        ComponentSetValue2(platforming_comp, "fly_speed_mult", 0)
+        ComponentSetValue2(platforming_comp, "fly_speed_change_spd", 0)
+        ComponentSetValue2(platforming_comp, "mIsPrecisionJumping", false)
+
+        ComponentSetValue2(velocity_comp, "gravity_y", 0)
+        player_data.puppet_constants = { entity = entity, perks = player_data.applied_perks, frame = frame }
+    end
 
     if not util.set_phys_info(entity, phys_infos, player_data.fps) then
         local m = util.fps_ratio(player_data.fps, ctx.my_player.fps)
@@ -688,36 +620,74 @@ function player_fns.get_current_slot(player_data)
     end
 end
 
+-- The item of the puppet that sits in a slot. Nil if there is none.
+local function find_item_in_slot(player_data, is_wand, slot_x, slot_y)
+    local items = GameGetAllInventoryItems(player_data.entity) or {}
+    for _, item in ipairs(items) do
+        -- check id
+        local itemComp = EntityGetFirstComponentIncludingDisabled(item, "ItemComponent")
+        if itemComp ~= nil then
+            local item_slot_x, item_slot_y = ComponentGetValue2(itemComp, "inventory_slot")
+
+            local ability_comp = EntityGetFirstComponentIncludingDisabled(item, "AbilityComponent")
+
+            local item_is_wand = false
+            if ability_comp and ComponentGetValue2(ability_comp, "use_gun_script") then
+                item_is_wand = true
+            end
+
+            if item_slot_x == slot_x and item_slot_y == slot_y and item_is_wand == is_wand then
+                return item
+            end
+        else
+            print("something in inventory that is not an item")
+        end
+    end
+end
+
 function player_fns.set_current_slot(slot_data, player_data)
     local is_wand, slot_x, slot_y = slot_data[1], slot_data[2], slot_data[3]
-    if player_data.entity and EntityGetIsAlive(player_data.entity) then
-        local items = GameGetAllInventoryItems(player_data.entity) or {}
-        for i, item in ipairs(items) do
-            -- check id
-            local itemComp = EntityGetFirstComponentIncludingDisabled(item, "ItemComponent")
-            if itemComp ~= nil then
-                local item_slot_x, item_slot_y = ComponentGetValue2(itemComp, "inventory_slot")
-
-                local ability_comp = EntityGetFirstComponentIncludingDisabled(item, "AbilityComponent")
-
-                local item_is_wand = false
-                if ability_comp and ComponentGetValue2(ability_comp, "use_gun_script") then
-                    item_is_wand = true
-                end
-
-                if item_slot_x == slot_x and item_slot_y == slot_y and item_is_wand == is_wand then
-                    local inventory2Comp =
-                        EntityGetFirstComponentIncludingDisabled(player_data.entity, "Inventory2Component")
-                    local mActiveItem = ComponentGetValue2(inventory2Comp, "mActiveItem")
-
-                    if mActiveItem ~= item then
-                        np.SetActiveHeldEntity(player_data.entity, item, false, false)
-                    end
-                    return true
-                end
-            else
-                print("something in inventory that is not an item")
+    local entity = player_data.entity
+    if entity and EntityGetIsAlive(entity) then
+        -- Which item sits in a slot changes when the inventory is rebuilt (the version moves) and
+        -- hardly otherwise, so it is looked up again only then and every 30 frames.
+        local frame = GameGetFrameNum()
+        local cache = player_data.slot_item
+        local item
+        if
+            cache ~= nil
+            and cache.entity == entity
+            and cache.version == player_data.inventory_version
+            and cache.is_wand == is_wand
+            and cache.x == slot_x
+            and cache.y == slot_y
+            and frame >= cache.frame
+            and frame - cache.frame < PUPPET_CACHE_FRAMES
+            and EntityGetIsAlive(cache.item)
+        then
+            item = cache.item
+        else
+            item = find_item_in_slot(player_data, is_wand, slot_x, slot_y)
+            if item ~= nil then
+                player_data.slot_item = {
+                    entity = entity,
+                    version = player_data.inventory_version,
+                    is_wand = is_wand,
+                    x = slot_x,
+                    y = slot_y,
+                    frame = frame,
+                    item = item,
+                }
             end
+        end
+        if item ~= nil then
+            local inventory2Comp = EntityGetFirstComponentIncludingDisabled(entity, "Inventory2Component")
+            local mActiveItem = ComponentGetValue2(inventory2Comp, "mActiveItem")
+
+            if mActiveItem ~= item then
+                np.SetActiveHeldEntity(entity, item, false, false)
+            end
+            return true
         end
     end
 end
