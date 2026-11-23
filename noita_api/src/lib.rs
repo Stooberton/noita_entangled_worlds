@@ -1286,6 +1286,8 @@ impl Default for EntityData {
 }
 pub struct EntityManager {
     cache: FxHashMap<EntityID, EntityData>,
+    /// Cached entities still to be checked by `prune_dead_step`.
+    prune_queue: Vec<EntityID>,
     current_entity: EntityID,
     current_data: EntityData,
     has_ran: bool,
@@ -1297,6 +1299,7 @@ impl Default for EntityManager {
     fn default() -> Self {
         Self {
             cache: FxHashMap::with_capacity_and_hasher(1024, FxBuildHasher),
+            prune_queue: Vec::new(),
             current_entity: EntityID(NonZeroIsize::new(-1).unwrap()),
             current_data: Default::default(),
             has_ran: false,
@@ -1436,6 +1439,23 @@ impl EntityManager {
     fn clear_current(&mut self) {
         self.has_ran = false;
         self.current_data = EntityData::default();
+    }
+    /// Checks up to `n` cached entities and drops the ones that no longer exist. Not every path
+    /// that ends an entity calls `remove_ent` (the engine also destroys entities on its own), and
+    /// an entry left behind keeps component ids that the game reports as missing when used.
+    /// Spread over frames because each check is a Lua call.
+    pub fn prune_dead_step(&mut self, n: usize) {
+        if self.prune_queue.is_empty() {
+            self.prune_queue.extend(self.cache.keys().copied());
+        }
+        for _ in 0..n {
+            let Some(ent) = self.prune_queue.pop() else {
+                break;
+            };
+            if ent != self.current_entity && !ent.is_alive() {
+                self.cache.remove(&ent);
+            }
+        }
     }
     pub fn remove_ent(&mut self, ent: &EntityID) {
         if &self.current_entity == ent || self.bypass_cache {
