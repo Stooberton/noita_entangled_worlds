@@ -221,6 +221,13 @@ impl EntitySync {
                         match data {
                             shared::SpawnOnce::Enemy(file, drops_gold, offending_peer) => {
                                 if let Ok(entity) = EntityID::load(file, Some(x), Some(y)) {
+                                    // Created after this frame's watermark, and init_remote_entity
+                                    // below gives it DES_TAG without an ew_gid_lid: the next
+                                    // frame's new-entity scan would take it for a stale remote
+                                    // copy and kill it. A boss that is meant to die later, from
+                                    // kill_later, would then die without its death script, flags
+                                    // and drops on this peer.
+                                    self.dont_kill.insert(entity);
                                     entity.add_tag("ew_no_enemy_sync")?;
                                     diff_model::init_remote_entity(
                                         entity,
