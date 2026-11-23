@@ -363,10 +363,8 @@ impl EntitySync {
                     remote.remove_entities(&mut self.entity_manager)?
                 }
                 self.interest_tracker.remove_peer(peer);
-                let _ = crate::ExtState::with_global(|state| {
-                    state.fps_by_player.remove(&peer);
-                    state.player_entity_map.remove_by_left(&peer);
-                });
+                // The per-peer ExtState (player map, fps, camera position) is cleared by the
+                // caller, which already holds the ExtState borrow.
             }
             shared::des::ProxyToDes::DeleteEntity(entity) => {
                 EntityID(entity).kill();

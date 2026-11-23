@@ -121,6 +121,15 @@ struct ExtState {
 }
 
 impl ExtState {
+    /// Drops everything kept per peer for a peer that left. Without this the peer stays in
+    /// `player_entity_map`: ewext keeps sending it messages, and its last camera position keeps
+    /// counting as a player position when authority over an entity is handed on.
+    fn forget_peer(&mut self, peer: PeerId) {
+        self.player_entity_map.remove_by_left(&peer);
+        self.fps_by_player.remove(&peer);
+        self.cam_pos.remove(&peer);
+    }
+
     fn with_global<T>(f: impl FnOnce(&mut Self) -> T) -> eyre::Result<T> {
         STATE.with(|state| {
             let mut state = state
@@ -328,6 +337,11 @@ fn netmanager_recv(_lua: LuaState) -> eyre::Result<Option<RawString>> {
             }
             NoitaInbound::ProxyToDes(proxy_to_des) => ExtState::with_global(|state| {
                 let _lock = IN_MODULE_LOCK.lock().unwrap();
+                // handle_proxytodes runs inside this borrow of ExtState, so it cannot reach the
+                // per-peer state itself; a nested with_global would fail.
+                if let shared::des::ProxyToDes::RemoveEntities(peer) = &proxy_to_des {
+                    state.forget_peer(*peer);
+                }
                 if let Some(entity_sync) = &mut state.modules.entity_sync
                     && let Err(e) = entity_sync.handle_proxytodes(proxy_to_des)
                 {
