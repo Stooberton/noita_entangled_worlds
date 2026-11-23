@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fmt::Display,
     mem,
     sync::Mutex,
@@ -126,7 +126,8 @@ pub struct ConnectionStatusReport {
 const SEND_BACKLOG_TIMEOUT: Duration = Duration::from_secs(30);
 const SEND_BACKLOG_REPORT_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Reliable messages Steam refused with `LimitExceeded`, held in order until it has room.
+/// Reliable messages held in order until they can be sent: Steam refused them with
+/// `LimitExceeded`, or the connection to the peer is being re-established.
 struct SendBacklog {
     messages: VecDeque<Vec<u8>>,
     bytes: usize,
@@ -145,7 +146,7 @@ enum BacklogState {
 }
 
 impl SendBacklog {
-    fn new(first: Vec<u8>, now: Instant) -> Self {
+    fn new(first: Vec<u8>, now: Instant, reason: SteamError) -> Self {
         let mut backlog = Self {
             messages: VecDeque::new(),
             bytes: 0,
@@ -153,7 +154,7 @@ impl SendBacklog {
             peak_bytes: 0,
             since: now,
             last_report: now,
-            last_error: Some(SteamError::LimitExceeded),
+            last_error: Some(reason),
         };
         backlog.push(first);
         backlog
@@ -210,6 +211,9 @@ struct Connections {
 
     peers: DashMap<SteamId, ConnectionState>,
     connected: Mutex<Vec<SteamId>>,
+    /// Peers whose established connection broke and has not come back yet. Reliable messages to
+    /// them are held, not dropped. A leaf lock: nothing else is taken while it is held.
+    reconnecting: Mutex<HashSet<SteamId>>,
     /// Lock before `peers` when taking both.
     backlogs: Mutex<HashMap<SteamId, SendBacklog>>,
 }
@@ -231,6 +235,7 @@ impl Connections {
 
             peers: Default::default(),
             connected: Default::default(),
+            reconnecting: Default::default(),
             backlogs: Default::default(),
         }
     }
@@ -303,6 +308,7 @@ impl Connections {
                                 *state.key()
                             );
                             self.connected.lock().unwrap().push(*state.key());
+                            self.reconnecting.lock().unwrap().remove(state.key());
                             state.value_mut().switch_to_connected();
                             all_connected = false;
                         }
@@ -329,6 +335,7 @@ impl Connections {
                             // Not supposed to happen, as we're in NetConnectionPending state while connecting.
                             warn!("Not supposed to be in connecting state here.");
                             // Still recreate connection.
+                            self.reconnecting.lock().unwrap().insert(*state.key());
                             pending_reconnect.push(*state.key());
                             all_connected = false;
                         }
@@ -344,8 +351,11 @@ impl Connections {
                                 *state.key()
                             );
                             pending_reconnect.push(*state.key());
-                            // TODO: signal that reconnect happened.
-                            // Several things should be reset on it, as we certainly lost several messages during it.
+                            // Reliable messages to this peer are held until the new connection is
+                            // up (see send_message). What was in flight when the connection broke
+                            // is lost, and nothing here can bring it back. No disconnect is
+                            // reported: for the host that would make every client leave.
+                            self.reconnecting.lock().unwrap().insert(*state.key());
                             all_connected = false;
                         }
                     }
@@ -384,6 +394,7 @@ impl Connections {
     fn disconnect(&self, id: SteamId) {
         info!("Removing connection to peer {:?}", id);
         self.peers.remove(&id);
+        self.reconnecting.lock().unwrap().remove(&id);
         self.backlogs.lock().unwrap().remove(&id);
     }
 
@@ -406,13 +417,29 @@ impl Connections {
             backlog.push(msg.to_vec());
             return Ok(());
         }
+        // send_now reports success for a peer that has no connection at the moment, which would
+        // drop the message without a trace.
+        if self.reconnecting.lock().unwrap().contains(&peer) {
+            warn!(
+                "Connection to peer {:?} is being re-established; holding reliable messages to it until it is back",
+                peer
+            );
+            backlogs.insert(
+                peer,
+                SendBacklog::new(msg.to_vec(), Instant::now(), SteamError::NoConnection),
+            );
+            return Ok(());
+        }
         match self.send_now(peer, SendFlags::RELIABLE, msg) {
             Err(SteamError::LimitExceeded) => {
                 warn!(
                     "Steam's send buffer for peer {:?} is full; holding reliable messages to it until there is room",
                     peer
                 );
-                backlogs.insert(peer, SendBacklog::new(msg.to_vec(), Instant::now()));
+                backlogs.insert(
+                    peer,
+                    SendBacklog::new(msg.to_vec(), Instant::now(), SteamError::LimitExceeded),
+                );
                 Ok(())
             }
             res => res,
@@ -440,7 +467,7 @@ impl Connections {
             match state {
                 BacklogState::Drained => {
                     warn!(
-                        "Steam's send buffer for peer {:?} has room again after {:.1}s; the backlog peaked at {} reliable messages ({} bytes)",
+                        "Reliable messages to peer {:?} are going out again after {:.1}s; the backlog peaked at {} reliable messages ({} bytes)",
                         peer, waited, backlog.peak_messages, backlog.peak_bytes
                     );
                     false
@@ -847,5 +874,46 @@ impl Drop for SteamPeer {
         if let Some(lobby) = self.lobby_id() {
             self.client.matchmaking().leave_lobby(lobby);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bytes(b: &[u8]) -> Vec<u8> {
+        b.to_vec()
+    }
+
+    #[test]
+    fn backlog_for_a_reconnect_keeps_order_and_sends_when_the_connection_is_back() {
+        let start = Instant::now();
+        let mut backlog = SendBacklog::new(bytes(b"a"), start, SteamError::NoConnection);
+        backlog.push(bytes(b"b"));
+        backlog.push(bytes(b"c"));
+
+        // No connection yet: nothing is sent and nothing is lost.
+        let state = backlog.drain(start, |_| Err(SteamError::NoConnection));
+        assert!(matches!(state, BacklogState::Waiting));
+        assert_eq!(backlog.messages.len(), 3);
+
+        // The connection is back: everything goes out, oldest first.
+        let mut sent = Vec::new();
+        let state = backlog.drain(start, |m| {
+            sent.push(m.to_vec());
+            Ok(())
+        });
+        assert!(matches!(state, BacklogState::Drained));
+        assert_eq!(sent, vec![bytes(b"a"), bytes(b"b"), bytes(b"c")]);
+        assert_eq!(backlog.bytes, 0);
+    }
+
+    #[test]
+    fn backlog_for_a_peer_that_never_comes_back_gives_up() {
+        let start = Instant::now();
+        let mut backlog = SendBacklog::new(bytes(b"a"), start, SteamError::NoConnection);
+        let late = start + SEND_BACKLOG_TIMEOUT;
+        let state = backlog.drain(late, |_| Err(SteamError::NoConnection));
+        assert!(matches!(state, BacklogState::Stuck));
     }
 }
