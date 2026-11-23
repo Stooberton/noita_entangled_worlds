@@ -1390,6 +1390,12 @@ impl LocalDiffModel {
                         unreachable!()
                     };
                     let mut had_any_delta = false;
+                    fn mark_delta(res: &mut Vec<EntityUpdate>, had_any_delta: &mut bool, lid: Lid) {
+                        if !*had_any_delta {
+                            *had_any_delta = true;
+                            res.push(EntityUpdate::CurrentEntity(lid));
+                        }
+                    }
                     fn diff<T: PartialEq + Clone, K: Fn() -> EntityUpdate>(
                         current: &T,
                         last: &mut T,
@@ -1399,10 +1405,7 @@ impl LocalDiffModel {
                         lid: Lid,
                     ) {
                         if current != last {
-                            if !*had_any_delta {
-                                *had_any_delta = true;
-                                res.push(EntityUpdate::CurrentEntity(lid));
-                            }
+                            mark_delta(res, had_any_delta, lid);
                             res.push(update());
                             *last = current.clone();
                         }
@@ -1434,22 +1437,29 @@ impl LocalDiffModel {
                         &mut had_any_delta,
                         lid,
                     );
-                    diff(
-                        &(current.x, current.y),
-                        &mut (last.x, last.y),
-                        || EntityUpdate::SetPosition(current.x, current.y),
-                        &mut self.update_buffer,
-                        &mut had_any_delta,
-                        lid,
-                    );
-                    diff(
-                        &(current.vx, current.vy),
-                        &mut (last.vx, last.vy),
-                        || EntityUpdate::SetVelocity(current.vx, current.vy),
-                        &mut self.update_buffer,
-                        &mut had_any_delta,
-                        lid,
-                    );
+                    // `last` holds the last sent value, so the error on a receiver stays below the
+                    // deadband. Receivers set every puppet's position from the stored value each
+                    // frame, so a skipped sub-pixel update cannot turn into drift.
+                    if moved_beyond((current.x, current.y), (last.x, last.y), POSITION_DEADBAND) {
+                        mark_delta(&mut self.update_buffer, &mut had_any_delta, lid);
+                        self.update_buffer
+                            .push(EntityUpdate::SetPosition(current.x, current.y));
+                        (last.x, last.y) = (current.x, current.y);
+                    }
+                    // A stop is always sent, so a puppet does not keep a small leftover velocity.
+                    let stopped = current.vx == 0.0 && current.vy == 0.0;
+                    if (stopped && (last.vx != 0.0 || last.vy != 0.0))
+                        || moved_beyond(
+                            (current.vx, current.vy),
+                            (last.vx, last.vy),
+                            VELOCITY_DEADBAND,
+                        )
+                    {
+                        mark_delta(&mut self.update_buffer, &mut had_any_delta, lid);
+                        self.update_buffer
+                            .push(EntityUpdate::SetVelocity(current.vx, current.vy));
+                        (last.vx, last.vy) = (current.vx, current.vy);
+                    }
                     diff(
                         &current.hp,
                         &mut last.hp,
@@ -1668,6 +1678,17 @@ impl LocalDiffModel {
             entity_responsible,
         ))
     }
+}
+
+/// Smallest position change, in pixels, that the owner sends.
+const POSITION_DEADBAND: f32 = 0.5;
+/// Smallest velocity change that the owner sends.
+const VELOCITY_DEADBAND: f32 = 1.0;
+
+/// Whether `current` differs from `last` by more than `deadband` on either axis.
+/// A NaN on either side counts as a change, so it is not hidden forever.
+fn moved_beyond(current: (f32, f32), last: (f32, f32), deadband: f32) -> bool {
+    !((current.0 - last.0).abs() <= deadband && (current.1 - last.1).abs() <= deadband)
 }
 
 fn collect_phys_info(entity: EntityID) -> eyre::Result<Vec<Option<PhysBodyInfo>>> {
@@ -3155,7 +3176,16 @@ fn sun(handle: &mut EntityHandle, counter: u8) -> eyre::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::RemoteDiffModel;
+    use super::{RemoteDiffModel, moved_beyond};
+
+    #[test]
+    fn moved_beyond_uses_the_deadband_on_each_axis() {
+        assert!(!moved_beyond((10.0, 20.0), (10.0, 20.0), 0.5));
+        assert!(!moved_beyond((10.4, 19.6), (10.0, 20.0), 0.5));
+        assert!(moved_beyond((10.6, 20.0), (10.0, 20.0), 0.5));
+        assert!(moved_beyond((10.0, 19.4), (10.0, 20.0), 0.5));
+        assert!(moved_beyond((f32::NAN, 20.0), (10.0, 20.0), 0.5));
+    }
 
     #[test]
     fn apply_entities_budget_is_what_is_left_of_the_frame() {
