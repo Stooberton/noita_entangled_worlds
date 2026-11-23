@@ -545,6 +545,7 @@ local last_hp
 
 local last_active
 local last_status_frame = -100
+local STATUS_MIN_FRAMES = 10
 
 -- only check via parent, if entity is too deep this returns false
 -- assumes that inventory quick always named `inventory_quick`
@@ -566,16 +567,17 @@ function module.on_world_update()
     local hp, max_hp = util.get_ent_health(player_ent)
     local frame = GameGetFrameNum()
     -- A change of hp is sent at once when it matters (a death, a big hit or heal, the player
-    -- turning into the notplayer or back), and otherwise at most every 3 frames: burning or poison
-    -- changed it on every frame, which was a packet every frame, and every peer inflicted damage
-    -- for each of them. A change that is held back is still different from the last value sent, so
+    -- turning into the notplayer or back), and otherwise at most every 10 frames (about 170 ms,
+    -- longer than the delay between two players, and nothing shows hp at a finer step): burning or
+    -- poison changed it on every frame, which was a packet every frame, and every peer inflicted
+    -- damage for each of them. A change that is held back is still different from the last value sent, so
     -- it goes out on the next frame that is allowed.
     local hp_changed = hp ~= last_hp
     local urgent = last_hp == nil or hp <= 0 or (max_hp ~= nil and max_hp > 0 and math.abs(hp - last_hp) >= max_hp * 0.2)
     if
         frame % 17 == 3
         or last_active ~= notplayer_active
-        or (hp_changed and (urgent or frame - last_status_frame >= 3 or frame < last_status_frame))
+        or (hp_changed and (urgent or frame - last_status_frame >= STATUS_MIN_FRAMES or frame < last_status_frame))
     then
         last_active = notplayer_active
         last_hp = hp
