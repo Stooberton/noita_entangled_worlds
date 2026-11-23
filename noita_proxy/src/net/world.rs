@@ -172,6 +172,10 @@ impl ChunkState {
         }
     }
 }
+/// How many calls of `update` a transfer may wait for the old authority's answer before it is
+/// given up. `update` runs about every 8 ms, so this is some 5 seconds; a transfer between two
+/// peers takes a fraction of a second.
+const TRANSFER_TIMEOUT_TICKS: u64 = 625;
 // TODO handle exits.
 pub(crate) struct WorldManager {
     pub nice_terraforming: bool,
@@ -200,6 +204,11 @@ pub(crate) struct WorldManager {
     chunk_last_update: FxHashMap<ChunkCoord, u64>,
     /// Stores last priority we used for that chunk, in case transfer fails and we'll need to request authority normally.
     last_request_priority: FxHashMap<ChunkCoord, u8>,
+    /// Chunks in the `Transfer` state: the peer we asked to hand the chunk over, and the tick on
+    /// which we asked.
+    transfer_started: FxHashMap<ChunkCoord, (OmniPeerId, u64)>,
+    /// Counts calls of `update`, as the clock for transfer timeouts.
+    ticks: u64,
     world_num: i32,
     pub materials: FxHashMap<u16, (u32, u32, CellType, u32)>,
     is_storage_recent: FxHashSet<ChunkCoord>,
@@ -285,6 +294,8 @@ impl WorldManager {
                     current_update: 0,
                     chunk_last_update: Default::default(),
                     last_request_priority: Default::default(),
+                    transfer_started: Default::default(),
+                    ticks: 0,
                     world_num: 0,
                     materials: Default::default(),
                     is_storage_recent: Default::default(),
@@ -319,6 +330,8 @@ impl WorldManager {
                     current_update: 0,
                     chunk_last_update: Default::default(),
                     last_request_priority: Default::default(),
+                    transfer_started: Default::default(),
+                    ticks: 0,
                     world_num: 0,
                     materials: Default::default(),
                     is_storage_recent: Default::default(),
@@ -518,6 +531,7 @@ impl WorldManager {
     }
 
     pub(crate) fn update(&mut self) {
+        self.ticks += 1;
         self.unload_chunks(false);
     }
 
@@ -532,6 +546,7 @@ impl WorldManager {
         self.unload_chunks(true);
         self.chunk_last_update.clear();
         self.last_request_priority.clear();
+        self.transfer_started.clear();
     }
 
     /// Unloads the chunks that are out of range, or all of them when `force` is set.
@@ -655,13 +670,64 @@ impl WorldManager {
                     }
                 }
                 ChunkState::UnloadPending => {}
-                ChunkState::Transfer => {}
+                ChunkState::Transfer => {
+                    let waited = self
+                        .transfer_started
+                        .get(&chunk)
+                        .map(|(_, since)| self.ticks.saturating_sub(*since))
+                        .unwrap_or(u64::MAX);
+                    if force
+                        || should_kill(
+                            self.my_pos,
+                            self.cam_pos,
+                            chunk.0,
+                            chunk.1,
+                            self.is_notplayer,
+                        )
+                    {
+                        // The host has already named us the authority; take that back, or the
+                        // chunk stays claimed by a peer that no longer has it.
+                        debug!("Unloading [transfer] chunk {chunk:?}");
+                        self.transfer_started.remove(&chunk);
+                        emit_queue.push((
+                            Destination::Host,
+                            WorldNetMessage::RelinquishAuthority {
+                                chunk,
+                                chunk_data: None,
+                                world_num: self.world_num,
+                            },
+                        ));
+                        *state = ChunkState::UnloadPending;
+                    } else if waited >= TRANSFER_TIMEOUT_TICKS {
+                        warn!("Transfer of {chunk:?} got no answer, requesting authority normally");
+                        self.transfer_started.remove(&chunk);
+                        let priority = self
+                            .last_request_priority
+                            .get(&chunk)
+                            .copied()
+                            .unwrap_or(255);
+                        *state = ChunkState::RequestAuthority {
+                            priority,
+                            can_wait: true,
+                        };
+                        emit_queue.push((
+                            Destination::Host,
+                            WorldNetMessage::RelinquishAuthority {
+                                chunk,
+                                chunk_data: None,
+                                world_num: self.world_num,
+                            },
+                        ));
+                    }
+                }
             }
         }
 
         for (dst, msg) in emit_queue {
             self.emit_msg(dst, msg)
         }
+        self.transfer_started
+            .retain(|chunk, _| self.chunk_state.get(chunk) == Some(&ChunkState::Transfer));
         self.chunk_state.retain(|chunk, state| {
             let retain = *state != ChunkState::UnloadPending;
             if !retain {
@@ -1130,6 +1196,8 @@ impl WorldManager {
                 if self.chunk_state.get(&chunk) != Some(&ChunkState::UnloadPending) {
                     debug!("Will request authority transfer");
                     self.chunk_state.insert(chunk, ChunkState::Transfer);
+                    self.transfer_started
+                        .insert(chunk, (current_authority, self.ticks));
                     self.emit_msg(
                         Destination::Peer(current_authority),
                         WorldNetMessage::RequestAuthorityTransfer { chunk },
@@ -1181,6 +1249,15 @@ impl WorldManager {
                 chunk_data,
                 listeners,
             } => {
+                // The old authority has already unloaded the chunk and stored its copy with the
+                // host. If we gave up the transfer in the meantime (timeout, the chunk went out of
+                // range), taking authority now would claim a chunk we do not want and nobody
+                // would ever release it.
+                if self.chunk_state.get(&chunk) != Some(&ChunkState::Transfer) {
+                    debug!("Ignoring a TransferOk for {chunk:?}: the transfer was given up");
+                    return;
+                }
+                self.transfer_started.remove(&chunk);
                 debug!("Transfer ok");
                 if let Some(chunk_data) = chunk_data {
                     self.inbound_model.apply_chunk_data(chunk, &chunk_data);
@@ -1204,26 +1281,7 @@ impl WorldManager {
             }
             WorldNetMessage::TransferFailed { chunk } => {
                 debug!("Transfer failed, requesting authority normally");
-                let priority = self
-                    .last_request_priority
-                    .get(&chunk)
-                    .copied()
-                    .unwrap_or(255);
-                self.chunk_state.insert(
-                    chunk,
-                    ChunkState::RequestAuthority {
-                        priority,
-                        can_wait: true,
-                    },
-                );
-                self.emit_msg(
-                    Destination::Host,
-                    WorldNetMessage::RelinquishAuthority {
-                        chunk,
-                        chunk_data: None,
-                        world_num: self.world_num,
-                    },
-                );
+                self.fail_transfer(chunk);
             }
             WorldNetMessage::NotifyNewAuthority { chunk } => {
                 debug!("Notified of new authority");
@@ -1237,9 +1295,47 @@ impl WorldManager {
         }
     }
 
+    /// A transfer did not happen: ask for the chunk the normal way, and tell the host to drop the
+    /// claim it made for us when it started the transfer.
+    fn fail_transfer(&mut self, chunk: ChunkCoord) {
+        self.transfer_started.remove(&chunk);
+        let priority = self
+            .last_request_priority
+            .get(&chunk)
+            .copied()
+            .unwrap_or(255);
+        self.chunk_state.insert(
+            chunk,
+            ChunkState::RequestAuthority {
+                priority,
+                can_wait: true,
+            },
+        );
+        self.emit_msg(
+            Destination::Host,
+            WorldNetMessage::RelinquishAuthority {
+                chunk,
+                chunk_data: None,
+                world_num: self.world_num,
+            },
+        );
+    }
+
     /// Should be called when player disconnects.
     /// This frees up any authority that player had.
     pub(crate) fn handle_peer_left(&mut self, source: OmniPeerId) {
+        // A transfer that was asked of this peer will not be answered.
+        let waiting_on_source: Vec<ChunkCoord> = self
+            .transfer_started
+            .iter()
+            .filter(|(chunk, (asked, _))| {
+                *asked == source && self.chunk_state.get(*chunk) == Some(&ChunkState::Transfer)
+            })
+            .map(|(chunk, _)| *chunk)
+            .collect();
+        for chunk in waiting_on_source {
+            self.fail_transfer(chunk);
+        }
         let mut to_remove = Vec::new();
         for (c, chunk) in self.chunk_state.iter_mut() {
             match chunk {
@@ -3689,4 +3785,118 @@ fn save_takes_the_newest_copy_of_live_chunks() {
     assert_eq!(stored(owned), bitcode::encode(&ChunkData::new(2)));
     assert_eq!(stored(listened), bitcode::encode(&ChunkData::new(3)));
     assert_eq!(stored(idle), bitcode::encode(&ChunkData::new(1)));
+}
+
+#[cfg(test)]
+fn start_transfer(world: &mut WorldManager, chunk: ChunkCoord, from: OmniPeerId) {
+    // The player is next to the chunks the tests use; by default every chunk is out of range.
+    world.my_pos = (1, 1);
+    world.cam_pos = (1, 1);
+    // What the host's GetAuthorityFrom does on the requesting peer.
+    world.authority_map.insert(chunk, (world.my_peer_id, 0));
+    world.handle_msg(
+        world.my_peer_id,
+        WorldNetMessage::GetAuthorityFrom {
+            chunk,
+            current_authority: from,
+        },
+    );
+    assert_eq!(world.chunk_state.get(&chunk), Some(&ChunkState::Transfer));
+}
+
+#[cfg(test)]
+#[test]
+#[serial]
+fn transfer_without_an_answer_times_out_and_gives_up_the_claim() {
+    let (mut world, _, _, _, _) =
+        WorldManager::new(true, OmniPeerId(0), SaveState::new("/tmp/ew_tmp_save"));
+    let chunk = ChunkCoord(1, 1);
+    start_transfer(&mut world, chunk, OmniPeerId(5));
+    for _ in 0..TRANSFER_TIMEOUT_TICKS - 1 {
+        world.update();
+    }
+    assert_eq!(world.chunk_state.get(&chunk), Some(&ChunkState::Transfer));
+    world.update();
+    // Given up: no longer waiting, and the claim the host made for us is gone.
+    assert!(!matches!(
+        world.chunk_state.get(&chunk),
+        Some(ChunkState::Transfer)
+    ));
+    assert!(!world.authority_map.contains_key(&chunk));
+    assert!(world.transfer_started.is_empty());
+    // And a further update asks the host in the normal way, which grants it.
+    world.update();
+    assert!(matches!(
+        world.chunk_state.get(&chunk),
+        Some(ChunkState::Authority { .. })
+    ));
+}
+
+#[cfg(test)]
+#[test]
+#[serial]
+fn transfer_asked_of_a_peer_that_leaves_is_given_up_at_once() {
+    let (mut world, _, _, _, _) =
+        WorldManager::new(true, OmniPeerId(0), SaveState::new("/tmp/ew_tmp_save"));
+    let chunk = ChunkCoord(1, 1);
+    let other = ChunkCoord(2, 2);
+    start_transfer(&mut world, chunk, OmniPeerId(5));
+    start_transfer(&mut world, other, OmniPeerId(6));
+
+    world.handle_peer_left(OmniPeerId(5));
+
+    assert!(!matches!(
+        world.chunk_state.get(&chunk),
+        Some(ChunkState::Transfer)
+    ));
+    // A transfer asked of somebody else is left alone.
+    assert_eq!(world.chunk_state.get(&other), Some(&ChunkState::Transfer));
+}
+
+#[cfg(test)]
+#[test]
+#[serial]
+fn unloading_a_chunk_in_transfer_takes_the_claim_back() {
+    let (mut world, _, _, _, _) =
+        WorldManager::new(true, OmniPeerId(0), SaveState::new("/tmp/ew_tmp_save"));
+    let far = ChunkCoord(60, 60);
+    start_transfer(&mut world, far, OmniPeerId(5));
+    assert!(world.authority_map.contains_key(&far));
+
+    // Our position is far from the chunk, so the next update unloads it.
+    world.update();
+
+    assert!(!world.chunk_state.contains_key(&far));
+    assert!(!world.authority_map.contains_key(&far));
+    assert!(world.transfer_started.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+#[serial]
+fn late_transfer_ok_after_giving_up_is_ignored() {
+    let (mut world, _, _, _, _) =
+        WorldManager::new(true, OmniPeerId(0), SaveState::new("/tmp/ew_tmp_save"));
+    let chunk = ChunkCoord(1, 1);
+    start_transfer(&mut world, chunk, OmniPeerId(5));
+    world.handle_peer_left(OmniPeerId(5));
+    assert!(matches!(
+        world.chunk_state.get(&chunk),
+        Some(ChunkState::RequestAuthority { .. })
+    ));
+
+    world.handle_msg(
+        OmniPeerId(5),
+        WorldNetMessage::TransferOk {
+            chunk,
+            chunk_data: None,
+            listeners: Default::default(),
+        },
+    );
+
+    // Still only asking for the chunk; the late answer did not make us its authority.
+    assert!(matches!(
+        world.chunk_state.get(&chunk),
+        Some(ChunkState::RequestAuthority { .. })
+    ));
 }
