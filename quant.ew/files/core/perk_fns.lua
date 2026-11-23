@@ -78,6 +78,24 @@ local function set_lukki(entity, peer_id)
     end
 end
 
+-- Whether two perk tables (perk id -> count) hold the same perks.
+function perk_fns.same_perks(a, b)
+    if a == nil or b == nil then
+        return false
+    end
+    for perk_id, count in pairs(a) do
+        if b[perk_id] ~= count then
+            return false
+        end
+    end
+    for perk_id in pairs(b) do
+        if a[perk_id] == nil then
+            return false
+        end
+    end
+    return true
+end
+
 function perk_fns.get_my_perks()
     lazyload()
     local perks = {}
@@ -190,6 +208,12 @@ local wait_for_globals
 function perk_fns.update_perks(perk_data, player_data)
     lazyload()
     local entity = player_data.entity
+    -- The same perks again for the same puppet: nothing to do. Without this every message cost an
+    -- encode of the perk table and a write of it onto the puppet.
+    local applied = player_data.applied_perks
+    if applied ~= nil and applied.entity == entity and perk_fns.same_perks(applied.data, perk_data) then
+        return
+    end
     local current_counts = util.get_ent_variable(entity, "ew_current_perks") or {}
     for perk_id, count in pairs(perk_data) do
         local current = (current_counts[perk_id] or 0)
@@ -222,6 +246,7 @@ function perk_fns.update_perks(perk_data, player_data)
     end
 
     util.set_ent_variable(entity, "ew_current_perks", perk_data)
+    player_data.applied_perks = { entity = entity, data = perk_data }
 end
 
 function perk_fns.update_perks_for_entity(perk_data, entity, allow_perk)

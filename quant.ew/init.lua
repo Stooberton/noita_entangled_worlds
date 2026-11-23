@@ -164,6 +164,8 @@ end
 -- cast, and the wand it was read from.
 local last_mana = -1
 local last_mana_wand = nil
+local last_sent_perks = nil
+local last_perks_sent_frame = -100000
 
 -- Whether a projectile with this lifetime component still exists in `frames`
 -- frames. A missing component puts no bound on the projectile's life at all,
@@ -571,11 +573,22 @@ local function on_world_pre_update_inner()
         end
     end
 
-    -- Perk sync
-    if GameGetFrameNum() % 120 == 10 and not ctx.run_ended then
+    -- Perk sync: read every 120 frames, sent when the perks changed, to a peer that just connected,
+    -- and every 600 frames anyway so that a puppet that was rebuilt gets its perks back.
+    if (GameGetFrameNum() % 120 == 10 or ctx.events.new_player_just_connected) and not ctx.run_ended then
         local perk_data = perk_fns.get_my_perks()
         if perk_data ~= nil then
-            net.send_player_perks(perk_data)
+            local frame = GameGetFrameNum()
+            if
+                ctx.events.new_player_just_connected
+                or not perk_fns.same_perks(perk_data, last_sent_perks)
+                or frame - last_perks_sent_frame >= 600
+                or frame < last_perks_sent_frame
+            then
+                net.send_player_perks(perk_data)
+                last_sent_perks = perk_data
+                last_perks_sent_frame = frame
+            end
         end
     end
 
