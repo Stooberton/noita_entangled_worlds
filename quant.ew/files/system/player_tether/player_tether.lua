@@ -210,6 +210,7 @@ local was_not_hm = false
 
 local was_notplayer = false
 
+rpc.opts_reliable()
 function rpc.give_new_length(new_range)
     if new_range ~= nil then
         tether_length = new_range

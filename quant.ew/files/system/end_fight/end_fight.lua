@@ -99,6 +99,7 @@ end
 
 local winner
 
+rpc.opts_reliable()
 rpc.opts_everywhere()
 function rpc.try_kill(x, y)
     EntityLoad("mods/quant.ew/files/system/end_fight/gold_effect.xml", x, y)

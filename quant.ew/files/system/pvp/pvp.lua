@@ -208,6 +208,7 @@ local function create_board()
     end
 end
 
+rpc.opts_reliable()
 function rpc.recv_player_num(num, peer)
     player_count = num + 1
     if ctx.my_id == peer then
@@ -237,6 +238,7 @@ end
 
 local tmr
 
+rpc.opts_reliable()
 rpc.opts_everywhere()
 function rpc.win(num)
     GamePrint(ctx.rpc_player_data.name .. " wins, score: " .. tostring(num))
@@ -259,6 +261,7 @@ function rpc.win(num)
     end
 end
 
+rpc.opts_reliable()
 rpc.opts_everywhere()
 function rpc.died(f)
     if player_died[f] == nil then
@@ -321,6 +324,7 @@ local function tp(x, y)
     end)
 end
 
+rpc.opts_reliable()
 function rpc.give_gold(peer, gold)
     if peer == ctx.my_id then
         local wallet = EntityGetFirstComponentIncludingDisabled(ctx.my_player.entity, "WalletComponent")
