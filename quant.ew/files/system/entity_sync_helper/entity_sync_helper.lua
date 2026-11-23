@@ -84,6 +84,13 @@ local chest = {}
 
 local broken_wands = {}
 
+-- Wands held by tracked enemies that just died on this peer (the owner), each with the frames
+-- left to wait for it. The engine drops the held wand into the world on death, but DES only looks
+-- at entities when they are created, and this wand was created inside the enemy's inventory, so
+-- without this the dropped wand exists only on the owner.
+local dropped_wands = {}
+local DROP_WAIT_FRAMES = 30
+
 -- Add extra entities to entity sync
 for filename, _ in pairs(constants.phys_sync_allowed) do
     util.add_tag_to(filename, "ew_synced")
@@ -167,6 +174,13 @@ end)
 
 util.add_cross_call("ew_death_notify", function(entity, wait_on_kill, x, y, file, responsible)
     table.insert(dead, { entity, wait_on_kill, x, y, file, responsible })
+    local inventory = EntityGetFirstComponentIncludingDisabled(entity, "Inventory2Component")
+    if inventory ~= nil then
+        local wand = ComponentGetValue2(inventory, "mActiveItem")
+        if wand ~= nil and wand ~= 0 then
+            table.insert(dropped_wands, { wand, DROP_WAIT_FRAMES })
+        end
+    end
 end)
 
 util.add_cross_call("ew_chest_opened", function(x, y, rx, ry, file, gid, is_mine)
@@ -200,6 +214,21 @@ function mod.on_world_update()
     end
     for _, data in ipairs(wands) do
         ewext.des_broken_wand(data[1], data[2])
+    end
+    if #dropped_wands > 0 then
+        local still_waiting = {}
+        for _, data in ipairs(dropped_wands) do
+            local wand, frames_left = data[1], data[2]
+            if EntityGetIsAlive(wand) then
+                if EntityGetRootEntity(wand) == wand then
+                    -- On the ground now: track and upload it like a thrown item.
+                    ewext.des_item_thrown(wand)
+                elseif frames_left > 1 then
+                    table.insert(still_waiting, { wand, frames_left - 1 })
+                end
+            end
+        end
+        dropped_wands = still_waiting
     end
 end
 
