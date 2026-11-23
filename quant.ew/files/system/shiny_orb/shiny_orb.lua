@@ -10,19 +10,30 @@ function rpc.kicked_orb(gid, rx, ry, greed)
     if entity_id == nil then
         return
     end
-    local old = SetRandomSeed
-    function SetRandomSeed()
-        old(rx, ry)
+    -- The orb script seeds from its own position and asks for the updated entity. Point both at
+    -- the synced values for this call only: these are globals of the whole mod VM, and leaving
+    -- them replaced would make every later SetRandomSeed(x, y) ignore its arguments.
+    local old_set_random_seed = SetRandomSeed
+    local old_get_updated_entity_id = GetUpdatedEntityID
+    SetRandomSeed = function()
+        old_set_random_seed(rx, ry)
     end
-    function GetUpdatedEntityID()
+    GetUpdatedEntityID = function()
         return entity_id
     end
-    if greed then
-        dofile("data/scripts/items/gold_orb_greed.lua")
-    else
-        dofile("data/scripts/items/gold_orb.lua")
+    local ok, err = pcall(function()
+        if greed then
+            dofile("data/scripts/items/gold_orb_greed.lua")
+        else
+            dofile("data/scripts/items/gold_orb.lua")
+        end
+        drop()
+    end)
+    SetRandomSeed = old_set_random_seed
+    GetUpdatedEntityID = old_get_updated_entity_id
+    if not ok then
+        print("kicked_orb: " .. tostring(err))
     end
-    drop()
 end
 
 util.add_cross_call("ew_kicked_orb", function(entity, entity_who_kicked, greed)
