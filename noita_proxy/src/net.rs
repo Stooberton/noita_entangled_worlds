@@ -586,6 +586,7 @@ impl NetManager {
             }
 
             if state.had_a_disconnect {
+                state.world.local_game_disconnected();
                 self.broadcast(&NetMsg::NoitaDisconnected, Reliability::Reliable);
                 if self.is_host() {
                     state.des.noita_disconnected(self.peer.my_id());

@@ -507,6 +507,24 @@ impl WorldManager {
     }
 
     pub(crate) fn update(&mut self) {
+        self.unload_chunks(false);
+    }
+
+    /// The local game went away. Give up every chunk the way an unload would: authority goes back
+    /// to the host together with our copy, which is the newest one we have, and listening stops.
+    /// Then nothing of this game's world is kept. The game that connects next starts as a newcomer,
+    /// is granted the current terrain and overwrites whatever it loaded from disk. Without this the
+    /// proxy kept its chunk states: a game restarted without saving loaded an older world, and since
+    /// we still held authority, its older terrain looked like fresh changes and was sent to every
+    /// listener.
+    pub(crate) fn local_game_disconnected(&mut self) {
+        self.unload_chunks(true);
+        self.chunk_last_update.clear();
+        self.last_request_priority.clear();
+    }
+
+    /// Unloads the chunks that are out of range, or all of them when `force` is set.
+    fn unload_chunks(&mut self, force: bool) {
         fn should_kill(
             my_pos: (i32, i32),
             cam_pos: (i32, i32),
@@ -525,6 +543,9 @@ impl WorldManager {
                 !(chx <= x + 3 && chx >= x - 3 && chy <= y + 3 && chy >= y - 3)
             }
         }
+        let should_kill = |my_pos, cam_pos, chx, chy, is_notplayer| {
+            force || should_kill(my_pos, cam_pos, chx, chy, is_notplayer)
+        };
         let mut emit_queue = Vec::new();
         for (&chunk, state) in self.chunk_state.iter_mut() {
             let chunk_last_update = self
@@ -533,6 +554,9 @@ impl WorldManager {
                 .copied()
                 .unwrap_or_default();
             match state {
+                ChunkState::RequestAuthority { .. } if force => {
+                    *state = ChunkState::UnloadPending;
+                }
                 ChunkState::RequestAuthority { priority, can_wait } => {
                     let priority = *priority;
                     emit_queue.push((
@@ -3403,4 +3427,38 @@ fn test_cut_perf() {
         total += timer.elapsed().as_micros();
     }
     println!("total micros: {}", total / iters);
+}
+
+#[cfg(test)]
+#[test]
+#[serial]
+fn local_game_disconnect_gives_up_every_chunk() {
+    let (mut world, _, _, _, _) =
+        WorldManager::new(true, OmniPeerId(0), SaveState::new("/tmp/ew_tmp_save"));
+    let owned = ChunkCoord(1, 1);
+    let listened = ChunkCoord(2, 2);
+    let other = OmniPeerId(7);
+    world
+        .outbound_model
+        .apply_chunk_data(owned, &ChunkData::new(1));
+    world.authority_map.insert(owned, (OmniPeerId(0), 0));
+    world.chunk_state.insert(owned, ChunkState::authority(0));
+    world.chunk_state.insert(
+        listened,
+        ChunkState::Listening {
+            authority: other,
+            priority: 0,
+        },
+    );
+
+    world.local_game_disconnected();
+
+    assert!(world.chunk_state.is_empty());
+    // The host relinquished to itself: no authority left, and our copy is in the store.
+    assert!(!world.authority_map.contains_key(&owned));
+    assert!(world.chunk_storage.contains_key(&owned));
+    assert!(world.outbound_model.get_chunk_data(owned).is_none());
+    let msgs = world.get_emitted_msgs();
+    assert!(msgs.iter().any(|m| m.dst == Destination::Peer(other)
+        && matches!(m.msg, WorldNetMessage::ListenStopRequest { chunk } if chunk == listened)));
 }
