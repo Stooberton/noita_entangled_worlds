@@ -16,8 +16,9 @@ ModLuaFileAppend(
 local rpc = net.new_rpc_namespace()
 local module = {}
 
-local function heart_pickup(heart)
-    local multiplier = tonumber(GlobalsGetValue("HEARTS_MORE_EXTRA_HP_MULTIPLIER", "1"))
+-- `multiplier` is the picker's HEARTS_MORE_EXTRA_HP multiplier. It is sent with the pickup: this
+-- runs on every peer, but only the host's result counts, and the host does not have the picker's perk.
+local function heart_pickup(heart, multiplier)
     local do_heal_table = {
         fullhp = true,
         temple = true,
@@ -73,15 +74,16 @@ end
 function module.on_world_update()
     local heart = GlobalsGetValue("ew_heart_pickup", "")
     if heart ~= "" then
-        rpc.heart_pickup(heart)
-        heart_pickup(heart)
+        local multiplier = tonumber(GlobalsGetValue("HEARTS_MORE_EXTRA_HP_MULTIPLIER", "1"))
+        rpc.heart_pickup(heart, multiplier)
+        heart_pickup(heart, multiplier)
         GlobalsSetValue("ew_heart_pickup", "")
     end
 end
 
 rpc.opts_reliable()
-function rpc.heart_pickup(heart)
-    heart_pickup(heart)
+function rpc.heart_pickup(heart, multiplier)
+    heart_pickup(heart, multiplier)
 end
 
 return module
