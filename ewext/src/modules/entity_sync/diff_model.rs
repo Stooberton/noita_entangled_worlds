@@ -802,10 +802,9 @@ impl LocalDiffModelTracker {
         let entity = self
             .entity_by_lid(lid)
             .wrap_err("Failed to release authority and upload update data")?;
-        if !entity
-            .filename()?
-            .starts_with("data/entities/animals/wand_ghost")
-        {
+        // A wand ghost makes its own wand from its spawn script when the next owner spawns it, so
+        // a stored wand would end up beside it in the world as a second copy.
+        if !is_wand_ghost_file(&entity.filename()?) {
             ctx.net.send(&NoitaOutbound::DesToProxy(
                 shared::des::DesToProxy::UpdateWand(gid, info.wand.clone().map(|(_, w, _)| w)),
             ))?;
@@ -1668,6 +1667,12 @@ impl LocalDiffModel {
             entity_responsible,
         ))
     }
+}
+
+/// Wand ghosts from the world and the one the summon spell makes.
+fn is_wand_ghost_file(filename: &str) -> bool {
+    filename.starts_with("data/entities/animals/wand_ghost")
+        || filename == "data/entities/projectiles/deck/wand_ghost_player.xml"
 }
 
 fn collect_phys_info(entity: EntityID) -> eyre::Result<Vec<Option<PhysBodyInfo>>> {

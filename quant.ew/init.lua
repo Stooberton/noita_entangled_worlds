@@ -174,6 +174,11 @@ local function outlives(component, frames)
     return lifetime == nil or lifetime < 0 or lifetime > frames
 end
 
+-- The wand ghost of the summon spell is an enemy with its own AI and a random wand. It is
+-- synced by DES from the caster's copy; the copies made when a puppet replays the cast are
+-- killed, otherwise every peer would run its own ghost in its own place.
+local WAND_GHOST_SPELL_FILE = "data/entities/projectiles/deck/wand_ghost_player.xml"
+
 local function fire()
     local inventory_component = EntityGetFirstComponentIncludingDisabled(ctx.my_player.entity, "Inventory2Component")
     if inventory_component ~= nil then
@@ -219,7 +224,10 @@ function OnProjectileFired(
     if not EntityHasTag(shooter_id, "player_unit") and not EntityHasTag(shooter_id, "ew_client") then
         return -- Not fired by player, we don't care about it (for now?)
     end
-    EntityAddTag(projectile_id, "ew_no_enemy_sync")
+    local is_wand_ghost = EntityGetFilename(projectile_id) == WAND_GHOST_SPELL_FILE
+    if not is_wand_ghost then
+        EntityAddTag(projectile_id, "ew_no_enemy_sync")
+    end
     local projectileComponent = EntityGetFirstComponentIncludingDisabled(projectile_id, "ProjectileComponent")
     local entity_that_shot
     if projectileComponent == nil then
@@ -329,11 +337,15 @@ function OnProjectileFired(
             local s = ComponentGetValue2(com, "script_source_file")
             if
                 s == "data/entities/projectiles/deck/pebble_player.xml"
-                or s == "data/scripts/animals/wand_ghost.lua"
                 or s == "data/scripts/animals/pebble_player_spawn.lua"
             then
                 EntityRemoveComponent(projectile_id, com)
             end
+        end
+        -- Killed only here, after the seed bookkeeping above, so the seeds of the other
+        -- projectiles of this cast stay in step with the caster.
+        if is_wand_ghost then
+            EntityKill(projectile_id)
         end
     end
 end
