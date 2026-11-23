@@ -11,12 +11,16 @@ local function frame()
 end
 
 rpc.opts_everywhere()
-function rpc.pet(entity_who_interacted, gid, num, hx, hy)
+function rpc.pet(peer_id, gid, num, hx, hy)
     local entity_interacted = ewext.find_by_gid(gid)
     if entity_interacted == nil then
         return
     end
-    entity_who_interacted = entity_who_interacted.entity or entity_who_interacted
+    -- The player who petted it, as this game has it: an entity id is only good in the game that
+    -- made it, so the peer id is sent and this player's entity is looked up here. Nil when the one
+    -- who interacted was not a player.
+    local who = peer_id ~= nil and ctx.players[peer_id] or nil
+    local entity_who_interacted = who ~= nil and who.entity or nil
     local x, y = EntityGetTransform(entity_interacted)
 
     edit_component(entity_interacted, "VelocityComponent", function(comp, vars)
@@ -27,16 +31,18 @@ function rpc.pet(entity_who_interacted, gid, num, hx, hy)
         ComponentSetValueVector2(comp, "mVelocity", 0, 0)
     end)
 
-    edit_component(entity_who_interacted, "VelocityComponent", function(comp, vars)
-        ComponentSetValueVector2(comp, "mVelocity", 0, 0)
-    end)
+    if entity_who_interacted ~= nil then
+        edit_component(entity_who_interacted, "VelocityComponent", function(comp, vars)
+            ComponentSetValueVector2(comp, "mVelocity", 0, 0)
+        end)
 
-    edit_component(entity_who_interacted, "CharacterDataComponent", function(comp, vars)
-        ComponentSetValueVector2(comp, "mVelocity", 0, 0)
-    end)
+        edit_component(entity_who_interacted, "CharacterDataComponent", function(comp, vars)
+            ComponentSetValueVector2(comp, "mVelocity", 0, 0)
+        end)
+    end
 
     SetRandomSeed(hx, hy + num)
-    rnd = Random(1, 20)
+    local rnd = Random(1, 20)
 
     if rnd ~= 13 then
         GamePlayAnimation(entity_interacted, "pet", 99, "stand", 0)
@@ -49,7 +55,9 @@ function rpc.pet(entity_who_interacted, gid, num, hx, hy)
         GamePrint("$ui_longleg_love_msg2")
     end
 
-    GameEntityPlaySound(entity_who_interacted, "pet")
+    if entity_who_interacted ~= nil then
+        GameEntityPlaySound(entity_who_interacted, "pet")
+    end
 end
 
 util.add_cross_call("ew_pet_hamis", function(x, ent)
@@ -62,7 +70,8 @@ util.add_cross_call("ew_pet_hamis", function(x, ent)
         end
     end
     if gid ~= nil then
-        rpc.pet(ctx.player_data_by_local_entity[x] or x, ComponentGetValue2(gid, "value_string"), frame(), hx, hy)
+        local who = ctx.player_data_by_local_entity[x]
+        rpc.pet(who ~= nil and who.peer_id or nil, ComponentGetValue2(gid, "value_string"), frame(), hx, hy)
     end
 end)
 
