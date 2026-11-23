@@ -62,14 +62,30 @@ end
 
 local first = true
 
-local function hole(item)
+-- The cell eater of an item that eats terrain as it moves, or nil. The checks tell the ones that do
+-- from the ones that only stain or only eat some materials, or that are physics bodies; `checked`
+-- says they were done a short while ago.
+local function eater_component(item, checked)
     local ce = EntityGetFirstComponent(item, "CellEaterComponent")
+    if ce == nil then
+        return nil
+    end
     if
-        ce == nil
-        or ComponentGetValue2(ce, "only_stain")
-        or ComponentGetValue2(ce, "limited_materials")
-        or EntityGetFirstComponent(item, "PhysicsBodyComponent") ~= nil
+        not checked
+        and (
+            ComponentGetValue2(ce, "only_stain")
+            or ComponentGetValue2(ce, "limited_materials")
+            or EntityGetFirstComponent(item, "PhysicsBodyComponent") ~= nil
+        )
     then
+        return nil
+    end
+    return ce
+end
+
+local function hole(item, checked)
+    local ce = eater_component(item, checked)
+    if ce == nil then
         return
     end
     local r = 0
@@ -110,21 +126,21 @@ local function hole(item)
     return r
 end
 
-local function update(ent)
+local CONFIG_REFRESH_FRAMES = 30
+
+-- What an entity can cause when it ends: a terrain explosion, a conversion of solid material, a cell
+-- eater. Read from its components.
+local function read_config(ent, frame)
+    local cfg = { frame = frame, explosive = false, expl = false, del = false, eater = false }
     local proj = EntityGetFirstComponentIncludingDisabled(ent, "ProjectileComponent")
     if
         proj ~= nil
         and (ComponentGetValue2(proj, "on_death_explode") or ComponentGetValue2(proj, "on_lifetime_out_explode"))
     then
-        local x, y = EntityGetTransform(ent)
+        cfg.explosive = true
         local r = ComponentObjectGetValue2(proj, "config_explosion", "explosion_radius")
         if r > 4 then
-            if alive[ent] == nil then
-                alive[ent] = {}
-            end
-            alive[ent].expl = {
-                x,
-                y,
+            cfg.expl = {
                 r,
                 ComponentObjectGetValue2(proj, "config_explosion", "max_durability_to_destroy"),
                 ComponentObjectGetValue2(proj, "config_explosion", "ray_energy"),
@@ -133,23 +149,63 @@ local function update(ent)
                 ComponentObjectGetValue2(proj, "config_explosion", "create_cell_material"),
                 ComponentObjectGetValue2(proj, "config_explosion", "create_cell_probability"),
             }
-        elseif alive[ent] ~= nil and alive[ent].expl ~= nil then
-            alive[ent].expl = nil
         end
     end
     local mat = EntityGetFirstComponent(ent, "MagicConvertMaterialComponent")
     if mat ~= nil and ComponentGetValue2(mat, "from_material_tag") == "[solid]" then
-        local x, y = EntityGetTransform(ent)
-        if alive[ent] == nil then
-            alive[ent] = {}
-        end
-        alive[ent].del = { x, y, ComponentGetValue2(mat, "radius"), ComponentGetValue2(mat, "to_material") }
+        cfg.del = { ComponentGetValue2(mat, "radius"), ComponentGetValue2(mat, "to_material") }
     end
-    if hole(ent) ~= nil then
-        if alive[ent] == nil then
-            alive[ent] = {}
+    cfg.eater = eater_component(ent, false) ~= nil
+    return cfg
+end
+
+-- Called every frame for the entities that are tracked and once for a new one. The configuration
+-- (explosion radius and so on) hardly ever changes, so it is read again every 30 frames; only the
+-- position, which the explosion is reported at, is read every frame.
+local function update(ent)
+    local frame = GameGetFrameNum()
+    local entry = alive[ent]
+    local cfg = entry ~= nil and entry.cfg or nil
+    if cfg == nil or frame - cfg.frame >= CONFIG_REFRESH_FRAMES or frame < cfg.frame then
+        cfg = read_config(ent, frame)
+        if entry == nil and (cfg.expl or cfg.del or cfg.eater) then
+            entry = {}
+            alive[ent] = entry
         end
-        alive[ent].eater = true
+        if entry ~= nil then
+            entry.cfg = cfg
+        end
+    end
+    if entry == nil then
+        return
+    end
+    if cfg.expl or cfg.del then
+        local x, y = EntityGetTransform(ent)
+        if cfg.expl then
+            local e = entry.expl
+            if e == nil then
+                e = {}
+                entry.expl = e
+            end
+            e[1], e[2] = x, y
+            for i = 1, 7 do
+                e[i + 2] = cfg.expl[i]
+            end
+        end
+        if cfg.del then
+            local d = entry.del
+            if d == nil then
+                d = {}
+                entry.del = d
+            end
+            d[1], d[2], d[3], d[4] = x, y, cfg.del[1], cfg.del[2]
+        end
+    end
+    if cfg.explosive and not cfg.expl then
+        entry.expl = nil
+    end
+    if cfg.eater and hole(ent, true) ~= nil then
+        entry.eater = true
     end
 end
 
