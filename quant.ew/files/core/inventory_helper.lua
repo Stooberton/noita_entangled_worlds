@@ -315,6 +315,8 @@ function inventory_helper.set_item_data(item_data, player_data, local_ent, has_s
     if player == nil or not EntityGetIsAlive(player) then
         return
     end
+    -- The items are about to be rebuilt: what was found in a slot before is out of date.
+    player_data.inventory_version = (player_data.inventory_version or 0) + 1
 
     local inventory2Comp = EntityGetFirstComponentIncludingDisabled(player, "Inventory2Component")
     local inv_quick
