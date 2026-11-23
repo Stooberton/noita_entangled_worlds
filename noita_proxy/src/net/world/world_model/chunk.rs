@@ -81,6 +81,79 @@ impl Pixel {
     }
 }
 
+impl ChunkData {
+    /// Replaces material `from` with `to` in every run, the way the game's
+    /// ConvertMaterialEverywhere does for loaded chunks. Pixels whose material is not known are
+    /// left alone, and so are the flags of the converted ones. Returns whether anything changed.
+    pub(crate) fn convert_material(&mut self, from: u16, to: u16) -> bool {
+        let mut changed = false;
+        for run in &mut self.runs {
+            let pixel = Pixel::from_compact(run.data);
+            if pixel.flags != PixelFlags::Unknown && pixel.material == from {
+                run.data = Pixel {
+                    flags: pixel.flags,
+                    material: to,
+                }
+                .to_compact();
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod convert_tests {
+    use super::*;
+
+    fn materials(data: &ChunkData) -> Vec<(PixelFlags, u16)> {
+        data.runs
+            .iter()
+            .map(|r| {
+                let p = Pixel::from_compact(r.data);
+                (p.flags, p.material)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn convert_material_rewrites_only_the_matching_runs() {
+        let mut data = ChunkData::new(1);
+        assert!(data.convert_material(1, 5));
+        assert!(materials(&data).iter().all(|&(_, m)| m == 5));
+        // Nothing left to convert, and an unrelated material is not touched.
+        assert!(!data.convert_material(1, 7));
+        assert!(!data.convert_material(9, 7));
+        assert!(materials(&data).iter().all(|&(_, m)| m == 5));
+    }
+
+    #[test]
+    fn convert_material_keeps_flags_and_skips_unknown_pixels() {
+        let mut data = ChunkData {
+            runs: vec![
+                super::super::encoding::PixelRun {
+                    length: 3,
+                    data: Pixel {
+                        flags: PixelFlags::Fluid,
+                        material: 4,
+                    }
+                    .to_compact(),
+                },
+                super::super::encoding::PixelRun {
+                    length: 2,
+                    data: CompactPixel::default(),
+                },
+            ],
+        };
+        assert!(data.convert_material(4, 6));
+        let m = materials(&data);
+        assert_eq!(m[0], (PixelFlags::Fluid, 6));
+        assert_eq!(m[1].0, PixelFlags::Unknown);
+        // Unknown pixels stay unknown even when their placeholder material would match.
+        assert!(!data.convert_material(0, 6));
+    }
+}
+
 /// An entire pixel packed into 12 bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
 #[repr(transparent)]
