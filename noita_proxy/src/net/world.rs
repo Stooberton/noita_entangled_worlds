@@ -2476,9 +2476,31 @@ fn should_process_chunk(
         }
     }
 }
+impl WorldManager {
+    /// Puts the newest copy we have of every live chunk into the store. The store alone only holds
+    /// what was last relinquished, which for a chunk someone still owns can be long out of date:
+    /// for our own chunks the newest copy is what our game reported, and for chunks we listen to it
+    /// is what their authority sent us.
+    fn merge_live_chunks_into_storage(&mut self) {
+        for (&chunk, state) in self.chunk_state.iter() {
+            let live = match state {
+                ChunkState::Authority { .. } => self.outbound_model.get_chunk_data(chunk),
+                ChunkState::Listening { .. } | ChunkState::WantToGetAuth { .. } => {
+                    self.inbound_model.get_chunk_data(chunk)
+                }
+                _ => None,
+            };
+            if let Some(chunk_data) = live {
+                self.chunk_storage.insert(chunk, chunk_data);
+            }
+        }
+    }
+}
+
 impl Drop for WorldManager {
     fn drop(&mut self) {
         if self.is_host {
+            self.merge_live_chunks_into_storage();
             self.save_state.save(&self.chunk_storage);
             info!("Saved chunk data");
         }
@@ -3628,4 +3650,43 @@ fn final_copy_of_the_old_authority_is_kept_during_a_transfer() {
             _ => None,
         });
     assert_eq!(got, Some(true));
+}
+
+#[cfg(test)]
+#[test]
+#[serial]
+fn save_takes_the_newest_copy_of_live_chunks() {
+    let (mut world, _, _, _, _) =
+        WorldManager::new(true, OmniPeerId(0), SaveState::new("/tmp/ew_tmp_save"));
+    let owned = ChunkCoord(1, 1);
+    let listened = ChunkCoord(2, 2);
+    let idle = ChunkCoord(3, 3);
+    // The store has old copies of all three.
+    for c in [owned, listened, idle] {
+        world.chunk_storage.insert(c, ChunkData::new(1));
+    }
+    world.chunk_state.insert(owned, ChunkState::authority(0));
+    world
+        .outbound_model
+        .apply_chunk_data(owned, &ChunkData::new(2));
+    world.chunk_state.insert(
+        listened,
+        ChunkState::Listening {
+            authority: OmniPeerId(7),
+            priority: 0,
+        },
+    );
+    world
+        .inbound_model
+        .apply_chunk_data(listened, &ChunkData::new(3));
+
+    world.merge_live_chunks_into_storage();
+
+    let stored = |c: ChunkCoord| {
+        let data = world.chunk_storage.get(&c).unwrap();
+        bitcode::encode(data)
+    };
+    assert_eq!(stored(owned), bitcode::encode(&ChunkData::new(2)));
+    assert_eq!(stored(listened), bitcode::encode(&ChunkData::new(3)));
+    assert_eq!(stored(idle), bitcode::encode(&ChunkData::new(1)));
 }
