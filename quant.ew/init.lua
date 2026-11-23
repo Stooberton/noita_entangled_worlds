@@ -160,7 +160,10 @@ local function load_extra_modules()
     end
 end
 
+-- Mana of the held wand at the end of the previous frame, which is its mana before this frame's
+-- cast, and the wand it was read from.
 local last_mana = -1
+local last_mana_wand = nil
 
 -- Whether a projectile with this lifetime component still exists in `frames`
 -- frames. A missing component puts no bound on the projectile's life at all,
@@ -180,7 +183,13 @@ local function fire()
         local last_switch = ComponentGetValue2(inventory_component, "mLastItemSwitchFrame")
         local switched_now = last_switch == GameGetFrameNum()
         local special_seed = tonumber(GlobalsGetValue("ew_player_rng", "0"))
-        local fire_data = player_fns.make_fire_data(special_seed, ctx.my_player, last_mana)
+        -- After a switch in the same frame, last_mana belongs to the previous wand. Send -1 so the
+        -- puppet keeps the mana its own copy of the new wand has; that copy has the same history.
+        local mana = last_mana
+        if player_fns.get_active_held_item(ctx.my_player.entity) ~= last_mana_wand then
+            mana = -1
+        end
+        local fire_data = player_fns.make_fire_data(special_seed, ctx.my_player, mana)
         if fire_data ~= nil then
             if switched_now then
                 fire_data.switched_now = true
@@ -658,6 +667,7 @@ local function on_world_post_update_inner()
     else
         last_mana = -1
     end
+    last_mana_wand = wand
 end
 
 function OnWorldPostUpdate() -- This is called every time the game has finished updating the world
