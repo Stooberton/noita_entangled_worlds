@@ -116,12 +116,15 @@ local function move_cursors(player_data, message)
     end
     if not valid then
         cache = { entity = entity, frame = frame, cursors = {}, notcursors = {} }
-        for _, child in ipairs(EntityGetAllChildren(entity) or {}) do
-            local name = EntityGetName(child)
-            if name == "notcursor" then
-                table.insert(cache.notcursors, child)
-            elseif name == "cursor" then
-                table.insert(cache.cursors, child)
+        local children = EntityGetAllChildren(entity)
+        if children ~= nil then
+            for _, child in ipairs(children) do
+                local name = EntityGetName(child)
+                if name == "notcursor" then
+                    table.insert(cache.notcursors, child)
+                elseif name == "cursor" then
+                    table.insert(cache.cursors, child)
+                end
             end
         end
         player_data.cursor_children = cache
@@ -626,7 +629,10 @@ end
 
 -- The item of the puppet that sits in a slot. Nil if there is none.
 local function find_item_in_slot(player_data, is_wand, slot_x, slot_y)
-    local items = GameGetAllInventoryItems(player_data.entity) or {}
+    local items = GameGetAllInventoryItems(player_data.entity)
+    if items == nil then
+        return nil
+    end
     for _, item in ipairs(items) do
         -- check id
         local itemComp = EntityGetFirstComponentIncludingDisabled(item, "ItemComponent")
