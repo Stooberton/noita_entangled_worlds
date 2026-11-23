@@ -2348,6 +2348,15 @@ impl RemoteDiffModel {
                     self.entity_infos.remove(&lid);
                     return Ok(());
                 };
+                // The copy can already be gone: it died here on its own, or the engine destroyed
+                // it when its chunk streamed out. The cached component ids are then stale, and
+                // every write and the damage below fail with "couldn't find" errors.
+                if !entity.is_alive() {
+                    entity_manager.remove_ent(&entity);
+                    self.entity_infos.remove(&lid);
+                    self.pending_remove.retain(|l| l != &lid);
+                    return Ok(());
+                }
                 let handle = entity_manager.handle(entity)?;
                 if let Some(explosion) =
                     handle.try_get_first_component::<ExplodeOnDamageComponent>(ComponentTag::None)
