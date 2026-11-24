@@ -32,6 +32,13 @@ enum State {
     Unpack(Promise<Result<(), ReleasesError>>),
 }
 
+/// Whether the newest release is newer than this build. `ord` is the newest release compared with
+/// this build. A build that is newer than the latest release (a test or fork build) has nothing to
+/// update to; the button used to show for it as well, and would have replaced it with the release.
+fn is_update(ord: Ordering) -> bool {
+    ord == Ordering::Greater
+}
+
 pub struct SelfUpdateManager {
     latest_check: Promise<Option<VersionCheckResult>>,
     pub request_update: bool,
@@ -68,10 +75,7 @@ impl SelfUpdateManager {
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.label(concat!("Noita Proxy v", env!("CARGO_PKG_VERSION"),));
             match self.latest_check.ready() {
-                Some(&Some(VersionCheckResult {
-                    newest: _,
-                    ord: Ordering::Equal,
-                })) => {
+                Some(&Some(VersionCheckResult { newest: _, ord })) if !is_update(ord) => {
                     ui.label(tr("version_latest"));
                 }
                 Some(&Some(VersionCheckResult { newest, ord: _ })) => {
@@ -231,4 +235,17 @@ fn extract_and_remove_zip(zip_file: PathBuf) -> Result<(), ReleasesError> {
     std::env::set_current_dir(current)?;
     fs::remove_file(&zip_file).ok();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_newer_release_is_an_update() {
+        assert!(is_update(Ordering::Greater));
+        assert!(!is_update(Ordering::Equal));
+        // This build is newer than the latest release.
+        assert!(!is_update(Ordering::Less));
+    }
 }
