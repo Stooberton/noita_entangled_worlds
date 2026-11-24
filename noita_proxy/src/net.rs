@@ -161,6 +161,27 @@ fn encode_wire(msg: &NetMsg, reliability: Reliability, id: u64) -> Vec<Vec<u8>> 
         .collect()
 }
 
+/// Reads a number that the mod sent as text. The mod sends values of the game as Lua prints them,
+/// and some of them are huge (the durability of a very strong explosion prints as `1e+15`),
+/// negative, infinite (`1.#INF` on Windows) or not a number. `str::parse::<u32>` and the like
+/// reject all of those, and the whole message, an explosion that already happened in the game, was
+/// dropped. Read the text as a float; a cast with `as` clamps it into the range of the type, and
+/// maps a negative number to zero. A value that is not a number gives `None`.
+fn read_number(text: &str) -> Option<f64> {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("nan") || lower.contains("ind") {
+        return None;
+    }
+    if lower.contains("inf") {
+        return Some(if lower.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    lower.parse::<f64>().ok().filter(|v| !v.is_nan())
+}
+
 fn decode_wire(data: &[u8]) -> Option<NetMsg> {
     decompress_bounded(data).and_then(|decomp| bitcode::decode::<NetMsg>(&decomp).ok())
 }
@@ -1397,8 +1418,8 @@ impl NetManager {
         state: &mut NetInnerState,
         sendm: &Sender<FxHashMap<u16, u32>>,
     ) {
-        let msg = String::from_utf8_lossy(msg);
-        let mut msg = msg.split_ascii_whitespace();
+        let text = String::from_utf8_lossy(msg);
+        let mut msg = text.split_ascii_whitespace();
         let key = msg.next();
         match key {
             Some("game_over") => {
@@ -1505,16 +1526,19 @@ impl NetManager {
                 state.world.cut_through_world(x, y_min, y_max, radius);
             }
             Some("cut_through_world_line") => {
-                let x: Option<i32> = msg.next().and_then(|s| s.parse().ok());
-                let lx: Option<i32> = msg.next().and_then(|s| s.parse().ok());
-                let y: Option<i32> = msg.next().and_then(|s| s.parse().ok());
-                let ly: Option<i32> = msg.next().and_then(|s| s.parse().ok());
+                let x: Option<i32> = msg.next().and_then(read_number).map(|v| v as i32);
+                let lx: Option<i32> = msg.next().and_then(read_number).map(|v| v as i32);
+                let y: Option<i32> = msg.next().and_then(read_number).map(|v| v as i32);
+                let ly: Option<i32> = msg.next().and_then(read_number).map(|v| v as i32);
                 let (Some(x), Some(y), Some(lx), Some(ly)) = (x, y, lx, ly) else {
-                    error!("Missing arguments in cut_through_world_line message");
+                    error!(
+                        "Missing arguments in cut_through_world_line message: {}",
+                        text.chars().take(200).collect::<String>()
+                    );
                     return;
                 };
-                let r: Option<i32> = msg.next().and_then(|s| s.parse().ok());
-                let chance: Option<u64> = msg.next().and_then(|s| s.parse().ok());
+                let r: Option<i32> = msg.next().and_then(read_number).map(|v| v as i32);
+                let chance: Option<u64> = msg.next().and_then(read_number).map(|v| v as u64);
                 state.world.cut_through_world_line(
                     x,
                     y,
@@ -1525,16 +1549,20 @@ impl NetManager {
                 );
             }
             Some("cut_through_world_circle") => {
-                let x: Option<i32> = msg.next().and_then(|s| s.parse().ok());
-                let y: Option<i32> = msg.next().and_then(|s| s.parse().ok());
-                let r: Option<i32> = msg.next().and_then(|s| s.parse().ok());
-                let mat: Option<u16> = msg.next().and_then(|s| s.parse().ok());
+                let x: Option<i32> = msg.next().and_then(read_number).map(|v| v as i32);
+                let y: Option<i32> = msg.next().and_then(read_number).map(|v| v as i32);
+                let r: Option<i32> = msg.next().and_then(read_number).map(|v| v as i32);
+                let mat: Option<u16> = msg.next().and_then(read_number).map(|v| v as u16);
                 let chance: u64 = msg
                     .next()
-                    .and_then(|s| s.parse::<u64>().ok())
+                    .and_then(read_number)
+                    .map(|v| v as u64)
                     .unwrap_or(100);
                 let (Some(x), Some(y), Some(r)) = (x, y, r) else {
-                    error!("Missing arguments in cut_through_world_circle message");
+                    error!(
+                        "Missing arguments in cut_through_world_circle message: {}",
+                        text.chars().take(200).collect::<String>()
+                    );
                     return;
                 };
                 state
@@ -1542,15 +1570,15 @@ impl NetManager {
                     .cut_through_world_circle(x, y, r, mat, chance.min(100) as u8);
             }
             Some("cut_through_world_explosion") => {
-                let x: Option<i32> = msg.next().and_then(|s| s.parse().ok());
-                let y: Option<i32> = msg.next().and_then(|s| s.parse().ok());
-                let r: Option<u64> = msg.next().and_then(|s| s.parse().ok());
-                let d: Option<u32> = msg.next().and_then(|s| s.parse().ok());
-                let ray: Option<u64> = msg.next().and_then(|s| s.parse().ok());
+                let x: Option<i32> = msg.next().and_then(read_number).map(|v| v as i32);
+                let y: Option<i32> = msg.next().and_then(read_number).map(|v| v as i32);
+                let r: Option<u64> = msg.next().and_then(read_number).map(|v| v as u64);
+                let d: Option<u32> = msg.next().and_then(read_number).map(|v| v as u32);
+                let ray: Option<u64> = msg.next().and_then(read_number).map(|v| v as u64);
                 let hole: Option<bool> = msg.next().and_then(|s| s.parse().ok());
                 let liquid: Option<bool> = msg.next().and_then(|s| s.parse().ok());
-                let mat: Option<u16> = msg.next().and_then(|s| s.parse().ok());
-                let prob: Option<u64> = msg.next().and_then(|s| s.parse().ok());
+                let mat: Option<u16> = msg.next().and_then(read_number).map(|v| v as u16);
+                let prob: Option<u64> = msg.next().and_then(read_number).map(|v| v as u64);
                 let (
                     Some(x),
                     Some(y),
@@ -1563,7 +1591,10 @@ impl NetManager {
                     Some(prob),
                 ) = (x, y, r, d, ray, hole, liquid, mat, prob)
                 else {
-                    error!("Missing arguments in cut_through_world_expl message");
+                    error!(
+                        "Missing arguments in cut_through_world_explosion message: {}",
+                        text.chars().take(200).collect::<String>()
+                    );
                     return;
                 };
                 state.explosion_data.push(ExplosionData::new(
@@ -1819,5 +1850,41 @@ mod tests {
         assert!(matches!(decode_wire(&small[0]), Some(NetMsg::Welcome)));
         let big_unreliable = encode_wire(&large_message(1_200_000), Reliability::Unreliable, 1);
         assert_eq!(big_unreliable.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod read_number_tests {
+    use super::read_number;
+
+    #[test]
+    fn plain_and_exponent_numbers_are_read() {
+        assert_eq!(read_number("12"), Some(12.0));
+        assert_eq!(read_number("-5"), Some(-5.0));
+        assert_eq!(read_number("1e+15"), Some(1e15));
+        assert_eq!(read_number("2.5e3"), Some(2500.0));
+    }
+
+    #[test]
+    fn huge_negative_and_infinite_values_clamp_when_cast() {
+        // The cast is what the handlers do after reading.
+        assert_eq!(read_number("1e+15").map(|v| v as u32), Some(u32::MAX));
+        assert_eq!(read_number("4294967296").map(|v| v as u32), Some(u32::MAX));
+        assert_eq!(read_number("-3").map(|v| v as u32), Some(0));
+        assert_eq!(read_number("-3").map(|v| v as u64), Some(0));
+        assert_eq!(read_number("1.#INF").map(|v| v as i32), Some(i32::MAX));
+        assert_eq!(read_number("-1.#INF").map(|v| v as i32), Some(i32::MIN));
+        assert_eq!(read_number("inf").map(|v| v as u64), Some(u64::MAX));
+        assert_eq!(read_number("70000").map(|v| v as u16), Some(u16::MAX));
+    }
+
+    #[test]
+    fn text_that_is_not_a_number_is_refused() {
+        assert_eq!(read_number("nan"), None);
+        assert_eq!(read_number("-nan"), None);
+        assert_eq!(read_number("1.#IND"), None);
+        assert_eq!(read_number("-1.#IND"), None);
+        assert_eq!(read_number("abc"), None);
+        assert_eq!(read_number(""), None);
     }
 }
