@@ -160,17 +160,31 @@ impl Modmanager {
                 ui.label(mod_path.display().to_string());
                 ui.horizontal(|ui| {
                     if ui.button(tr("button_confirm")).clicked() {
-                        let download_path = temp_dir().join("ewproxymod.zip");
-                        let tag = Version::current().into();
-                        let promise = Promise::spawn_thread("release-request", move || {
-                            mod_downloader_for(tag, download_path)
-                        });
                         // Make sure we are deleting the right thing
                         assert!(mod_path.ends_with("quant.ew"));
-                        fs::remove_dir_all(mod_path).ok();
-                        info!("Current mod deleted");
-                        info!("Switching to DownloadMod state");
-                        self.state = State::DownloadMod(promise)
+                        if let Some(zip) = bundled_mod_zip() {
+                            // A build that is not a GitHub release brings its own mod.
+                            info!("Installing the mod from {}", zip.display());
+                            let directory = mod_path.clone();
+                            fs::remove_dir_all(mod_path).ok();
+                            info!("Current mod deleted");
+                            let promise: Promise<Result<(), ReleasesError>> =
+                                Promise::spawn_thread("unpack", move || {
+                                    extract_zip(&zip, &directory)
+                                });
+                            info!("Switching to UnpackMod state");
+                            self.state = State::UnpackMod(promise);
+                        } else {
+                            let download_path = temp_dir().join("ewproxymod.zip");
+                            let tag = Version::current().into();
+                            let promise = Promise::spawn_thread("release-request", move || {
+                                mod_downloader_for(tag, download_path)
+                            });
+                            fs::remove_dir_all(mod_path).ok();
+                            info!("Current mod deleted");
+                            info!("Switching to DownloadMod state");
+                            self.state = State::DownloadMod(promise)
+                        }
                     }
                     if ui.button(tr("modman_another_path")).clicked() {
                         self.select_noita_file()
@@ -354,6 +368,20 @@ pub fn get_progress(noita_save: Option<&Path>) -> Option<Vec<String>> {
     .inspect(|progress: &Vec<String>| info!("Found {} progress entries", progress.len()))
 }
 
+/// The file the mod is installed from when it sits next to the proxy executable. The release proxy
+/// downloads the mod of its own version from GitHub; a build that has no release (a fork, a test
+/// build) ships `quant.ew.zip` with the proxy instead. The zip is left in place after the install.
+const BUNDLED_MOD_ZIP: &str = "quant.ew.zip";
+
+fn bundled_mod_zip_in(dir: &Path) -> Option<PathBuf> {
+    let zip = dir.join(BUNDLED_MOD_ZIP);
+    zip.is_file().then_some(zip)
+}
+
+fn bundled_mod_zip() -> Option<PathBuf> {
+    bundled_mod_zip_in(env::current_exe().ok()?.parent()?)
+}
+
 fn mod_downloader_for(
     tag: crate::releases::Tag,
     download_path: PathBuf,
@@ -507,4 +535,23 @@ fn enable_mod(saves_path: &Path) -> Result<(), Box<dyn Error>> {
     let xml = quick_xml::se::to_string(&data)?;
     fs::write(&mod_config_path, xml)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mod_zip_next_to_the_proxy_is_found_and_only_then() {
+        let dir = temp_dir().join(format!("ew_bundled_zip_test_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(bundled_mod_zip_in(&dir), None);
+        // A directory of that name is not a zip.
+        fs::create_dir_all(dir.join(BUNDLED_MOD_ZIP)).unwrap();
+        assert_eq!(bundled_mod_zip_in(&dir), None);
+        fs::remove_dir(dir.join(BUNDLED_MOD_ZIP)).unwrap();
+        fs::write(dir.join(BUNDLED_MOD_ZIP), b"zip").unwrap();
+        assert_eq!(bundled_mod_zip_in(&dir), Some(dir.join(BUNDLED_MOD_ZIP)));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
