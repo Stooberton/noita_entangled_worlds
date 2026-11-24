@@ -566,7 +566,7 @@ mod tests {
             let options = zip::write::SimpleFileOptions::default();
             for (name, content) in [
                 ("mod.xml", "mod"),
-                ("files/version.lua", "return \"1.6.9001\""),
+                ("files/version.lua", "return \"1.6.9002\""),
                 ("files/system/a/b.lua", "nested"),
             ] {
                 zip.start_file(name, options).unwrap();
@@ -578,7 +578,7 @@ mod tests {
         extract_zip(&zip_path, &target).unwrap();
         assert_eq!(
             fs::read_to_string(target.join("files/version.lua")).unwrap(),
-            "return \"1.6.9001\""
+            "return \"1.6.9002\""
         );
         assert_eq!(
             fs::read_to_string(target.join("files/system/a/b.lua")).unwrap(),
@@ -588,7 +588,7 @@ mod tests {
         assert_eq!(
             is_mod_ok(&target).unwrap(),
             std::env::var_os("NP_SKIP_MOD_CHECK").is_some()
-                || Version::current() == Version::parse_from_mod("return \"1.6.9001\"").unwrap()
+                || Version::current() == Version::parse_from_mod("return \"1.6.9002\"").unwrap()
         );
         assert!(zip_path.is_file(), "the zip must stay in place");
         fs::remove_dir_all(&dir).unwrap();
