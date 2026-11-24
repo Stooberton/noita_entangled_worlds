@@ -405,7 +405,25 @@ impl WorldManager {
         if pos.len() == 6 {
             self.my_pos = (pos[0], pos[1]);
             self.cam_pos = (pos[2], pos[3]);
-            self.is_notplayer = pos[4] == 1;
+            let is_notplayer = pos[4] == 1;
+            if is_notplayer != self.is_notplayer {
+                let held = self
+                    .chunk_state
+                    .values()
+                    .filter(|state| matches!(state, ChunkState::Authority { .. }))
+                    .count();
+                info!(
+                    "Role change: {} -> {}, at {:?}, camera {:?}, {} chunks held, {} known, {} explosions waiting",
+                    if self.is_notplayer { "notplayer" } else { "player" },
+                    if is_notplayer { "notplayer" } else { "player" },
+                    self.my_pos,
+                    self.cam_pos,
+                    held,
+                    self.chunk_state.len(),
+                    self.explosion_pointer.values().map(Vec::len).sum::<usize>()
+                );
+            }
+            self.is_notplayer = is_notplayer;
             if self.world_num != pos[5] {
                 self.world_num = pos[5];
                 self.reset();
@@ -833,6 +851,10 @@ impl WorldManager {
             None
         };
         self.authority_map.insert(chunk, (source, priority));
+        debug!(
+            "Granting {chunk:?} to {source} at priority {priority}, with {}",
+            if chunk_data.is_some() { "terrain" } else { "no terrain" }
+        );
         self.emit_msg(
             Destination::Peer(source),
             WorldNetMessage::GotAuthority {
@@ -2219,6 +2241,7 @@ impl WorldManager {
 
     #[allow(clippy::type_complexity)]
     pub(crate) fn cut_through_world_explosion_chunk(&mut self, chunk: ChunkCoord) {
+        let timer = std::time::Instant::now();
         let exp: Vec<(usize, (usize, usize, ExTarget, u64))> = self
             .explosion_pointer
             .remove(&chunk)
@@ -2245,6 +2268,14 @@ impl WorldManager {
                     .and_modify(|c| c.apply_delta(ch.0));
             }
             self.is_storage_recent.insert(chunk);
+        }
+        let replayed = data.len();
+        let elapsed = timer.elapsed();
+        // The replay runs on the thread that handles the network, so a slow one stalls every message.
+        if elapsed >= Duration::from_millis(5) {
+            info!("Explosion replay of {chunk:?}: {replayed} explosions, {elapsed:?}");
+        } else if replayed > 0 {
+            debug!("Explosion replay of {chunk:?}: {replayed} explosions, {elapsed:?}");
         }
         for (i, ch) in data {
             if let Some((_, u, dd)) = ch {

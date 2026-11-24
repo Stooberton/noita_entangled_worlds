@@ -52,7 +52,11 @@ async fn main() {
         .with_env_filter(
             EnvFilter::builder()
                 .with_default_directive(LevelFilter::INFO.into())
-                .from_env_lossy(),
+                .from_env_lossy()
+                // The world sync says what it does for each chunk at this level. A lag that
+                // follows a change of role can only be traced with it, so it is on by default.
+                // RUST_LOG still overrides it for the rest.
+                .add_directive("noita_proxy::net::world=debug".parse().unwrap()),
         )
         .with_writer(non_blocking_writer)
         .with_ansi(false)

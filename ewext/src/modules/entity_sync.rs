@@ -670,12 +670,12 @@ impl Module for EntitySync {
             .enable_later(&mut self.entity_manager)?;
         self.local_diff_model.phys_later(&mut self.entity_manager)?;
         let mut times = vec![0; 4];
-        if self.log_performance {
+        {
             times[0] = start.elapsed().as_micros();
         }
         self.local_diff_model
             .update_pending_authority(start, &mut self.entity_manager)?;
-        if self.log_performance {
+        {
             times[1] = start.elapsed().as_micros() - times[0];
         }
         for ent in self.look_current_entity.0.get() + 1..=EntityID::max_in_use()?.0.get() {
@@ -692,7 +692,7 @@ impl Module for EntitySync {
                 self.entity_manager.remove_ent(&entity);
             }
         }
-        if self.log_performance {
+        {
             times[2] = start.elapsed().as_micros() - (times[0] + times[1]);
         }
         {
@@ -783,7 +783,7 @@ impl Module for EntitySync {
                     RemoteDes::DeadEntities(dead),
                 )?;
             }
-            if self.log_performance {
+            {
                 times[3] = start.elapsed().as_micros() - (times[0] + times[1] + times[2]);
             }
         }
@@ -826,7 +826,7 @@ impl Module for EntitySync {
                             }
                         };
                         self.remote_index.insert(*owner, v);
-                        if self.log_performance {
+                        {
                             times.push(start.elapsed().as_micros() - times.iter().sum::<u128>());
                         }
                         for lid in remote_model.drain_grab_request() {
@@ -914,9 +914,13 @@ impl Module for EntitySync {
             ctx.net
                 .send(&NoitaOutbound::DesToProxy(UpdatePositions(pos_data)))?;
         }
-        if self.log_performance {
-            times.push(start.elapsed().as_micros() - times.iter().sum::<u128>());
-            noita_api::print(format!("{times:?}"));
+        times.push(start.elapsed().as_micros() - times.iter().sum::<u128>());
+        // Always measured, and said when the frame is slow: a stall can then be traced to a part.
+        // Parts: before, respawn of stored entities, tracking of new entities, upload of local
+        // entities, one entry for each peer applied, the rest.
+        let total = start.elapsed();
+        if self.log_performance || total >= std::time::Duration::from_millis(8) {
+            noita_api::print(format!("entity_sync frame {frame_num} took {total:?}: {times:?}"));
         }
         Ok(())
     }

@@ -225,6 +225,7 @@ local function target()
             end
             attached = false
         end
+        print("spectate: camera target changed at frame " .. GameGetFrameNum() .. ", own player: " .. tostring(cam_target == ctx.my_player))
         if cam_target == ctx.my_player then
             perks_ui(true)
         else

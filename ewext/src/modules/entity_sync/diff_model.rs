@@ -1203,7 +1203,9 @@ impl LocalDiffModel {
         start: Instant,
         entity_manager: &mut EntityManager,
     ) -> eyre::Result<Instant> {
+        let mut respawned = 0;
         while let Some(entity_data) = self.tracker.pending_authority.pop() {
+            respawned += 1;
             let mut handle = spawn_entity_by_data(
                 &entity_data.data,
                 entity_data.pos.x as f32,
@@ -1297,6 +1299,12 @@ impl LocalDiffModel {
             if start.elapsed().as_micros() > 1000 {
                 break;
             }
+        }
+        if respawned > 0 {
+            noita_api::print(format!(
+                "entity_sync: respawned {respawned} entities this frame, {} still waiting",
+                self.tracker.pending_authority.len()
+            ));
         }
         Ok(start)
     }

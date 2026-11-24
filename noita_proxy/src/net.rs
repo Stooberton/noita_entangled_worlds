@@ -948,7 +948,14 @@ impl NetManager {
                     state.try_ms_write(&ws_encode_mod(src, &decompressed));
                 }
             }
-            NetMsg::WorldMessage(msg) => state.world.handle_msg(src, msg),
+            NetMsg::WorldMessage(msg) => {
+                let timer = std::time::Instant::now();
+                state.world.handle_msg(src, msg);
+                let elapsed = timer.elapsed();
+                if elapsed >= Duration::from_millis(10) {
+                    info!("A world message from {src} took {elapsed:?}");
+                }
+            }
             NetMsg::PlayerColor(rgb, host, pong, name) => {
                 info!("Player appearance created for {}", src);
                 // Create proper appearance files for new player.
