@@ -554,4 +554,43 @@ mod tests {
         assert_eq!(bundled_mod_zip_in(&dir), Some(dir.join(BUNDLED_MOD_ZIP)));
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn the_bundled_zip_unpacks_with_its_folders() {
+        use std::io::Write;
+        let dir = temp_dir().join(format!("ew_unpack_test_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join(BUNDLED_MOD_ZIP);
+        {
+            let mut zip = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, content) in [
+                ("mod.xml", "mod"),
+                ("files/version.lua", "return \"1.6.9001\""),
+                ("files/system/a/b.lua", "nested"),
+            ] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(content.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let target = dir.join("quant.ew");
+        extract_zip(&zip_path, &target).unwrap();
+        assert_eq!(
+            fs::read_to_string(target.join("files/version.lua")).unwrap(),
+            "return \"1.6.9001\""
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("files/system/a/b.lua")).unwrap(),
+            "nested"
+        );
+        // The installed version file is what the proxy's own check reads back.
+        assert_eq!(
+            is_mod_ok(&target).unwrap(),
+            std::env::var_os("NP_SKIP_MOD_CHECK").is_some()
+                || Version::current() == Version::parse_from_mod("return \"1.6.9001\"").unwrap()
+        );
+        assert!(zip_path.is_file(), "the zip must stay in place");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
