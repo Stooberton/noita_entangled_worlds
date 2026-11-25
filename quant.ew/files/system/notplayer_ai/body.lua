@@ -317,6 +317,15 @@ do -- MARK: Potions
 			state.changedHeld = true
 		end
 
+		local function removeItem(list, item)
+			for index, entry in ipairs(list) do
+				if entry == item then
+					table.remove(list, index)
+					return
+				end
+			end
+		end
+
 		-- Hold `item`. If `field` (a state key such as "badPotion") is empty, record the item there.
 		local function holdItem(state, item, field)
 			state.expectedHeld = item
@@ -379,11 +388,9 @@ do -- MARK: Potions
 			local inventory = EntityGetFirstComponent(player, "Inventory2Component")
 			local holding   = ComponentGetValue2(inventory, "mActualActiveItem")
 
-			local throwIndex, tablet = chooseThrowable(state)
-
 			-- A potion that was in hand and no longer is has been used up.
 			if state.badPotion ~= nil and holding ~= state.badPotion then
-				table.remove(state.badPotions, throwIndex)
+				removeItem(state.badPotions, state.badPotion)
 				state.badPotion   = nil
 				state.stopPotion  = true
 				state.changedHeld = true
@@ -396,6 +403,8 @@ do -- MARK: Potions
 				state.bathe       = true
 				state.changedHeld = true
 			end
+
+			local throwIndex, tablet = chooseThrowable(state)
 
 			local douse            = body.NeedsDouse(player)
 			local targetIsAmbrosia = body.HasAmbrosia(state.target) and not state.lastDidHit
