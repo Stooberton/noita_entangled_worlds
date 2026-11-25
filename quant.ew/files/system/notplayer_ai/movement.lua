@@ -518,6 +518,10 @@ do -- MARK: Hazards
 	local TELEPORTER_CYCLE   = 10
 	local TELEPORTER_FRAME   = 6
 
+	-- Frames between removals of dead entities from state.ignore, which otherwise grows for the
+	-- whole life. Entity ids are not used again, so a dead entry can never match a new entity.
+	local IGNORE_SWEEP_INTERVAL = 60
+
 	-- Spell fields that are safe to stand in.
 	local HARMLESS_FIELDS = {
 		["data/entities/projectiles/deck/regeneration_field.xml"] = true,
@@ -573,7 +577,16 @@ do -- MARK: Hazards
 	-- Avoid projectiles that sit still (mines, black holes and the like) and teleporters.
 	function movement.AvoidHazards(state)
 		local x, y  = EntityGetTransform(ctx.my_player.entity)
-		local phase = GameGetFrameNum() % PROJECTILE_CYCLE
+		local frame = GameGetFrameNum()
+		local phase = frame % PROJECTILE_CYCLE
+
+		if frame % IGNORE_SWEEP_INTERVAL == 0 then
+			for entity in pairs(state.ignore) do
+				if not EntityGetIsAlive(entity) then
+					state.ignore[entity] = nil
+				end
+			end
+		end
 
 		if phase == PROJECTILE_SAMPLE then
 			for _, projectile in ipairs(EntityGetInRadiusWithTag(x, y, HAZARD_RADIUS, "projectile")) do
@@ -597,7 +610,7 @@ do -- MARK: Hazards
 			clear(state.sampledY)
 		end
 
-		if GameGetFrameNum() % TELEPORTER_CYCLE ~= TELEPORTER_FRAME then return end
+		if frame % TELEPORTER_CYCLE ~= TELEPORTER_FRAME then return end
 
 		for _, entity in ipairs(EntityGetInRadius(x, y, HAZARD_RADIUS)) do
 			local isTeleporter = EntityGetFirstComponentIncludingDisabled(entity, "TeleportComponent") ~= nil
