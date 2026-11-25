@@ -580,6 +580,10 @@ do -- MARK: Aiming
 	local THROW_SPEED   = 180
 	local THROW_GRAVITY = 156
 
+	-- Smallest sideways distance used for the throw arc. The arc divides by it, so a target
+	-- straight above or below the hand is treated as this far to the side.
+	local MIN_THROW_DX = 1
+
 	-- Length of the aim vector the notplayer sets, and the farthest it aims a wand.
 	local AIM_LENGTH       = 312
 	local MAX_AIM_DISTANCE = 320
@@ -606,6 +610,9 @@ do -- MARK: Aiming
 		local isBehind = dx < 0
 		if isBehind then
 			dx = -dx
+		end
+		if dx < MIN_THROW_DX then
+			dx = MIN_THROW_DX
 		end
 
 		-- tan(theta) = (v^2 +- sqrt(v^4 - g(g x^2 + 2 y v^2))) / (g x)
