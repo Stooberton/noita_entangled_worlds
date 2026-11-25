@@ -467,6 +467,7 @@ do -- MARK: Potions
 				and not isAmbrosia
 				and (hasPotions or tablet)
 				and not state.lastDidHit
+				and state.targetInView
 				and ((cycleFrame > BAD_POTION_WINDOW and readyForPotions) or tablet)
 			local wantGood        = canHoldPotion
 				and not wantWater
@@ -490,6 +491,7 @@ do -- MARK: Potions
 			end
 
 			local throwable = state.badPotions[throwIndex]
+			local holdBad   = wantBad or state.badPotion ~= nil or (tablet and state.targetInView)
 
 			if (wantWater or state.waterPotion ~= nil) and state.waterPotions[1] ~= nil then
 				holdItem(state, state.waterPotions[1], "waterPotion")
@@ -498,7 +500,7 @@ do -- MARK: Potions
 					state.hadPotion = true
 				end
 				state.bathe = not targetIsAmbrosia
-			elseif (wantBad or state.badPotion ~= nil or tablet) and throwable ~= nil then
+			elseif holdBad and throwable ~= nil then
 				if EntityHasTag(throwable, "potion") then
 					state.hadPotion = true
 				end

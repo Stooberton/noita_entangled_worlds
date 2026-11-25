@@ -306,12 +306,13 @@ do -- MARK: Wand Choice
 	end
 
 	-- Mark the attack wand as bad against the target when the target's hp stops changing, and
-	-- as good when it changes.
+	-- as good when it changes. Shots at a target out of view are meant to miss, so they do not count.
 	function combat.CycleWands(state)
 		local noPotion = state.waterPotion == nil and state.goodPotion == nil and state.badPotion == nil
 		local fighting = state.target ~= nil
 			and noPotion
 			and not state.lastDidHit
+			and state.targetInView
 			and state.initTimer > body.NO_SHOOT_TIME
 
 		if not fighting then
@@ -376,6 +377,16 @@ do -- MARK: Targeting
 	-- herd relation to the notplayer is below HOSTILE_RELATION.
 	local ENEMY_RADIUS     = 256
 	local HOSTILE_RELATION = 40
+
+	-- Half the size of a player's view. The camera follows its player, so the notplayer is on a
+	-- player's screen when it is no farther than this from the player on each axis.
+	local VIEW_HALF_WIDTH  = tonumber(MagicNumbersGetValue("VIRTUAL_RESOLUTION_X")) / 2
+	local VIEW_HALF_HEIGHT = tonumber(MagicNumbersGetValue("VIRTUAL_RESOLUTION_Y")) / 2
+
+	-- After the notplayer leaves a player's view it fires this many more frames at where the
+	-- player was last seen, then holds fire until it is in view again.
+	local LOST_FIRE_FRAMES = 60
+	local NEVER_SEEN       = -1
 
 	local LAST_KNOWN_POSITION_FILE = "data/entities/misc/invisibility_last_known_player_position.xml"
 	local LUKKI_MINION_FILE        = "data/entities/misc/perks/lukki_minion.xml"
@@ -569,6 +580,36 @@ do -- MARK: Targeting
 		state.targetHasAmbrosia = false
 	end
 
+	-- Whether the notplayer is on the target's screen. A creature has no screen, so it always is.
+	local function isInTargetView(target, x, y)
+		if not EntityHasTag(target, "ew_client") then return true end
+
+		local targetX, targetY = EntityGetTransform(target)
+
+		return math.abs(targetX - x) <= VIEW_HALF_WIDTH and math.abs(targetY - y) <= VIEW_HALF_HEIGHT
+	end
+
+	-- Track when and where the target last had the notplayer in view, and whether it may still
+	-- be fired at. A new target counts as never seen.
+	local function updateView(state, x, y)
+		local frame = GameGetFrameNum()
+
+		if state.target ~= state.viewTarget then
+			state.viewTarget = state.target
+			state.seenFrame  = NEVER_SEEN
+		end
+
+		if state.target ~= nil and isInTargetView(state.target, x, y) then
+			state.seenFrame          = frame
+			state.seenX, state.seenY = combat.TargetCenter(state.target)
+		end
+
+		state.targetInView = state.target ~= nil and state.seenFrame == frame
+		state.mayFire      = state.target ~= nil
+			and state.seenFrame ~= NEVER_SEEN
+			and frame - state.seenFrame <= LOST_FIRE_FRAMES
+	end
+
 	function combat.FindTarget(state)
 		local x, y         = EntityGetTransform(ctx.my_player.entity)
 		local players      = EntityGetInRadiusWithTag(x, y, TARGET_RADIUS, "ew_client") or body.EMPTY
@@ -583,6 +624,8 @@ do -- MARK: Targeting
 		if state.lastDidHit then
 			considerEnemies(state, x, y, handX, handY)
 		end
+
+		updateView(state, x, y)
 	end
 
 	table.insert(initializers, function(state)
@@ -593,6 +636,12 @@ do -- MARK: Targeting
 		state.targetIsPolied    = false
 		state.aimUp             = false
 		state.aimDown           = false
+		state.viewTarget        = nil        -- the target that seenFrame belongs to
+		state.seenFrame         = NEVER_SEEN -- last frame the notplayer was in the target's view
+		state.seenX             = nil        -- the target's position at seenFrame
+		state.seenY             = nil
+		state.targetInView      = false
+		state.mayFire           = false      -- in view, or out of view for LOST_FIRE_FRAMES or less
 	end)
 end
 
@@ -758,6 +807,12 @@ do -- MARK: Firing
 	local KICK_RANGE    = 10
 	local KICK_COOLDOWN = 24
 
+	-- While firing at a player out of view, the aim sways this far around the last seen position,
+	-- at these speeds in radians per frame. Different speeds on each axis keep it from looping.
+	local LOST_AIM_SWAY     = 24
+	local LOST_SWAY_SPEED_X = 0.21
+	local LOST_SWAY_SPEED_Y = 0.13
+
 	-- While charmed it holds fire. Once it takes damage after being charmed, it shakes the charm off.
 	local function fireWand(state, enable)
 		local player = ctx.my_player.entity
@@ -775,12 +830,22 @@ do -- MARK: Firing
 			end
 		end
 
-		local throwing = state.badPotion ~= nil or state.goodPotion ~= nil or state.throwWater
+		local atTarget = state.badPotion ~= nil or state.throwWater
+		local throwing = atTarget or state.goodPotion ~= nil
 
 		if throwing then
 			ComponentSetValue2(state.controlComponent, "mButtonDownFire", false)
 			ComponentSetValue2(state.controlComponent, "mButtonDownFire2", false)
-			if state.dontThrow then return end
+
+			-- Out of reach, or at a target that cannot see the notplayer: hold the throw. The
+			-- buttons are let go, so the next throw is a new press.
+			if state.dontThrow or (atTarget and not state.targetInView) then
+				body.Press(state, "RightClick", false)
+				body.Press(state, "Throw", false)
+				state.throw = false
+
+				return
+			end
 
 			body.Press(state, "RightClick", true, state.throw)
 			body.Press(state, "Throw", true, state.throw)
@@ -817,12 +882,21 @@ do -- MARK: Firing
 			return
 		end
 
-		local targetX, targetY = combat.TargetCenter(state.target)
+		local targetX, targetY
 
-		if state.aimUp then
-			targetY = targetY - combat.AIM_OFFSET
-		elseif state.aimDown then
-			targetY = targetY + combat.AIM_OFFSET
+		if state.mayFire and not state.targetInView then
+			-- Lost from view: spray around the last place the target was seen.
+			local frame = GameGetFrameNum()
+			targetX = state.seenX + LOST_AIM_SWAY * math.sin(frame * LOST_SWAY_SPEED_X)
+			targetY = state.seenY + LOST_AIM_SWAY * math.cos(frame * LOST_SWAY_SPEED_Y)
+		else
+			targetX, targetY = combat.TargetCenter(state.target)
+
+			if state.aimUp then
+				targetY = targetY - combat.AIM_OFFSET
+			elseif state.aimDown then
+				targetY = targetY + combat.AIM_OFFSET
+			end
 		end
 
 		state.dontThrow = false
@@ -830,6 +904,7 @@ do -- MARK: Firing
 
 		-- One chain, so the distance is only read once the shot is otherwise clear.
 		local shouldFire = not state.lastDidHit
+			and state.mayFire
 			and state.initTimer > body.NO_SHOOT_TIME
 			and not state.changedHeld
 			and (
