@@ -100,6 +100,14 @@ impl ChunkData {
         }
         changed
     }
+
+    /// The runs as (length, pixel), in pixel order. A run past the end of the chunk is not cut
+    /// here, so a reader must stop at `CHUNK_SQUARE` pixels itself.
+    pub(crate) fn pixel_runs(&self) -> impl Iterator<Item = (usize, Pixel)> + '_ {
+        self.runs
+            .iter()
+            .map(|run| (run.length as usize, Pixel::from_compact(run.data)))
+    }
 }
 
 #[cfg(test)]

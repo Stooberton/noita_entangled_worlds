@@ -28,6 +28,7 @@ use super::{
     omni::OmniPeerId,
 };
 
+pub(crate) mod pathfind;
 pub mod world_model;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -348,6 +349,23 @@ impl WorldManager {
                 tx,
             )
         }
+    }
+
+    /// Waypoints for the notplayer AI from `start` towards `goal`, in world pixels; see
+    /// `pathfind`. Our own live chunks are the newest terrain, then the chunks we listen to, then
+    /// the store, which on the host holds every chunk that was handed back.
+    pub(crate) fn find_path(&self, start: (i32, i32), goal: (i32, i32)) -> Vec<(i32, i32)> {
+        pathfind::find_path(
+            start,
+            goal,
+            |chunk| {
+                self.outbound_model
+                    .get_chunk_data(chunk)
+                    .or_else(|| self.inbound_model.get_chunk_data(chunk))
+                    .or_else(|| self.chunk_storage.get(&chunk).cloned())
+            },
+            &self.materials,
+        )
     }
 
     pub(crate) fn get_chunks(&self) -> FxHashMap<ChunkCoord, ChunkData> {

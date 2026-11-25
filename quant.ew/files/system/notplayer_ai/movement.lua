@@ -49,6 +49,100 @@ do -- MARK: Helpers
 	end
 end
 
+do -- MARK: Paths
+	-- A path to a player comes from the host's proxy, which knows the terrain of the explored
+	-- world. A new one is asked for every PATH_INTERVAL frames, or PATH_RETRY frames after the last
+	-- request once the waypoints have run out. A waypoint is reached within WAYPOINT_REACH.
+	local PATH_INTERVAL  = 60 * 3
+	local PATH_RETRY     = 60
+	local WAYPOINT_REACH = 12
+
+	-- Request ids count up for the whole session, so an answer meant for an earlier life is never
+	-- taken for a new request.
+	local lastPathId = 0
+
+	-- The newest answer from the proxy until UpdatePath takes it: { id, waypoints }.
+	local pathResult
+
+	-- "path_result <id> <x,y,x,y,...>", or "none" in place of the list when there is no path.
+	net.net_handling.proxy.path_result = function(_, id, points)
+		local waypoints = {}
+
+		if points ~= "none" then
+			local numbers = {}
+			for number in string.gmatch(points, "[^,]+") do
+				table.insert(numbers, tonumber(number))
+			end
+			for i = 1, #numbers - 1, 2 do
+				table.insert(waypoints, { numbers[i], numbers[i + 1] })
+			end
+		end
+
+		pathResult = { id = tonumber(id), waypoints = waypoints }
+	end
+
+	table.insert(initializers, function(state)
+		state.pathGoal  = nil -- the entity the path leads to
+		state.pathId    = nil -- id of the last request
+		state.pathFrame = nil -- frame of the last request
+		state.path      = {}  -- waypoints { x, y }, in order
+		state.pathIndex = 1   -- the waypoint it steers to
+	end)
+
+	local function requestPath(state, goal, x, y)
+		local goalX, goalY = EntityGetTransform(goal)
+
+		lastPathId      = lastPathId + 1
+		state.pathId    = lastPathId
+		state.pathFrame = GameGetFrameNum()
+
+		local request = string.format("%d %d %d %d %d", lastPathId, math.floor(x), math.floor(y),
+			math.floor(goalX), math.floor(goalY))
+		net.proxy_send("path_request", request)
+	end
+
+	-- Ask for a path to `goal` when the goal changed, when the path is old, or soon after it ran
+	-- out, and take the answer once it has come.
+	function movement.UpdatePath(state, goal, x, y)
+		if goal ~= state.pathGoal then
+			state.pathGoal  = goal
+			state.path      = {}
+			state.pathIndex = 1
+			requestPath(state, goal, x, y)
+		else
+			local since    = GameGetFrameNum() - state.pathFrame
+			local finished = state.pathIndex > #state.path
+
+			if since >= PATH_INTERVAL or (finished and since >= PATH_RETRY) then
+				requestPath(state, goal, x, y)
+			end
+		end
+
+		if pathResult ~= nil and pathResult.id == state.pathId then
+			state.path      = pathResult.waypoints
+			state.pathIndex = 1
+			pathResult      = nil
+		end
+	end
+
+	-- The waypoint to steer to, after skipping those already reached, or nil when the path ran out.
+	function movement.NextWaypoint(state, x, y)
+		while state.pathIndex <= #state.path do
+			local waypoint = state.path[state.pathIndex]
+			local dx       = waypoint[1] - x
+			local dy       = waypoint[2] - y
+
+			if dx * dx + dy * dy > WAYPOINT_REACH * WAYPOINT_REACH then
+				return waypoint[1], waypoint[2]
+			end
+
+			state.pathIndex = state.pathIndex + 1
+		end
+
+		return nil
+	end
+end
+
 do -- MARK: Choosing Movement
 	-- How far below it checks for ground. On the ground it holds up, left and right, with the
 	-- press frames set TAKEOFF_PRESS_DELAY frames into the future.
@@ -58,6 +152,13 @@ do -- MARK: Choosing Movement
 
 	-- With ambrosia it stops chasing once it has been active this long past NO_SHOOT_TIME.
 	local AMBROSIA_IDLE_DELAY = 4
+
+	-- With no target it moves towards the nearest living player, chosen again this often. Players
+	-- far away move slowly compared with this, so it does not need to be quick.
+	local HUNT_INTERVAL = 60 * 3
+
+	-- Following a path, it steers sideways only when further than this from the waypoint.
+	local WAYPOINT_SLACK = 2
 
 	-- A timed move (out of liquid, away from material damage) lasts this long. With no target it
 	-- goes left if that way is open for ESCAPE_CHECK_DISTANCE, else right.
@@ -366,13 +467,14 @@ do -- MARK: Choosing Movement
 		state.controlW = false
 	end
 
-	local function chase(state, x, y, air, fly)
+	-- Move towards `goal`: the target, or with no target the living player it hunts.
+	local function chase(state, goal, x, y, air, fly)
 		if state.hasAttackFoot then
 			state.stopY = false
 			state.rest  = false
 		end
 
-		local targetX, targetY = EntityGetTransform(state.target)
+		local targetX, targetY = EntityGetTransform(goal)
 		local dist             = x - targetX
 		local dy               = y - targetY
 		local frame            = GameGetFrameNum()
@@ -397,7 +499,7 @@ do -- MARK: Choosing Movement
 			state.giveSpace = DEFAULT_GIVE_SPACE
 		end
 
-		local targetFrozen = body.IsFrozen(state.target)
+		local targetFrozen = body.IsFrozen(goal)
 
 		if targetFrozen or state.kickMode then
 			state.giveSpace = CLOSE_GIVE_SPACE
@@ -438,6 +540,30 @@ do -- MARK: Choosing Movement
 		end
 	end
 
+	-- Steer straight for a waypoint: sideways towards it, and up while it is above.
+	local function followPath(state, x, y, waypointX, waypointY, air, fly)
+		local dist = x - waypointX
+
+		state.controlA = dist > WAYPOINT_SLACK
+		state.controlD = dist < -WAYPOINT_SLACK
+		state.controlW = waypointY < y
+		state.controlS = false
+
+		local wallRight = RaytracePlatforms(x, y, x + WALL_CHECK, y)
+		local wallLeft  = RaytracePlatforms(x, y, x - WALL_CHECK, y)
+
+		avoidPoints(state, x, y)
+		escapeMaterial(state, x, y, waypointX, dist, wallRight, wallLeft)
+
+		state.damageType = 0
+
+		movement.SeekAir(state, air, fly)
+
+		if fly < OUT_OF_FLY then
+			state.controlW = false
+		end
+	end
+
 	table.insert(initializers, function(state)
 		state.stopY       = false
 		state.swapSide    = false
@@ -447,7 +573,41 @@ do -- MARK: Choosing Movement
 		state.move        = -1
 		state.materialGas = -1
 		state.stick       = false
+		state.huntTarget  = nil -- the living player it moves towards while it has no target
 	end)
+
+	-- The nearest living player at any distance, or nil.
+	local function nearestLivingPlayer(x, y)
+		local nearest, nearestLength
+
+		for peerId, playerData in pairs(ctx.players) do
+			local player = playerData.entity
+
+			if peerId ~= ctx.my_id and combat.IsSuitableTarget(player) then
+				local playerX, playerY = EntityGetTransform(player)
+				local dx               = playerX - x
+				local dy               = playerY - y
+				local length           = dx * dx + dy * dy
+
+				if nearestLength == nil or length < nearestLength then
+					nearest       = player
+					nearestLength = length
+				end
+			end
+		end
+
+		return nearest
+	end
+
+	-- Pick the player to hunt again every HUNT_INTERVAL frames, or at once when it has none or
+	-- the one it had died.
+	local function updateHunt(state, x, y)
+		local stale = state.huntTarget == nil or not combat.IsSuitableTarget(state.huntTarget)
+
+		if stale or GameGetFrameNum() % HUNT_INTERVAL == 0 then
+			state.huntTarget = nearestLivingPlayer(x, y)
+		end
+	end
 
 	function movement.ChooseMovement(state)
 		local player = ctx.my_player.entity
@@ -463,11 +623,38 @@ do -- MARK: Choosing Movement
 		local fly       = ComponentGetValue2(state.dataComponent, "mFlyingTimeLeft")
 		local ambrosia  = body.HasAmbrosia(player) and state.initTimer > body.NO_SHOOT_TIME + AMBROSIA_IDLE_DELAY
 
-		if state.target == nil or ambrosia then
+		if ambrosia then
 			idle(state, x, y, air, fly)
-		else
-			chase(state, x, y, air, fly)
+
+			return
 		end
+
+		local goal = state.target
+		if goal == nil then
+			updateHunt(state, x, y)
+			goal = state.huntTarget
+		end
+
+		if goal == nil then
+			idle(state, x, y, air, fly)
+
+			return
+		end
+
+		-- A player it has no clear line to is reached along a path. With a clear line, at a
+		-- creature, or while no path has come, it moves the usual way.
+		if state.lastDidHit and EntityHasTag(goal, "ew_client") then
+			movement.UpdatePath(state, goal, x, y)
+
+			local waypointX, waypointY = movement.NextWaypoint(state, x, y)
+			if waypointX ~= nil then
+				followPath(state, x, y, waypointX, waypointY, air, fly)
+
+				return
+			end
+		end
+
+		chase(state, goal, x, y, air, fly)
 	end
 end
 

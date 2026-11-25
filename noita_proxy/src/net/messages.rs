@@ -57,6 +57,18 @@ pub(crate) enum NetMsg {
         total: u32,
         data: Vec<u8>,
     },
+    /// A notplayer's game asks the host for a path from `start` to `goal`, in world pixels. The
+    /// host answers the sender with `PathResult` and the same `id`.
+    PathRequest {
+        id: u32,
+        start: (i32, i32),
+        goal: (i32, i32),
+    },
+    /// Waypoints in world pixels for the `PathRequest` with this `id`; empty when there is none.
+    PathResult {
+        id: u32,
+        waypoints: Vec<(i32, i32)>,
+    },
 }
 
 impl From<MessageRequest<WorldNetMessage>> for MessageRequest<NetMsg> {

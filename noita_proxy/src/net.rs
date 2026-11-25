@@ -911,6 +911,32 @@ impl NetManager {
             }
             // Put together before this point; one that gets here was inside another fragment.
             NetMsg::Fragment { .. } => {}
+            // Only the host has the terrain of the whole explored world.
+            NetMsg::PathRequest { id, start, goal } => {
+                if !self.is_host() {
+                    warn!("{src} sent PathRequest to not-host.");
+                    return;
+                }
+                let waypoints = state.world.find_path(start, goal);
+                self.send(
+                    src,
+                    &NetMsg::PathResult { id, waypoints },
+                    Reliability::Reliable,
+                );
+            }
+            NetMsg::PathResult { id, waypoints } => {
+                // One value for the mod: "x,y,x,y,...", or "none".
+                let points = if waypoints.is_empty() {
+                    "none".to_owned()
+                } else {
+                    waypoints
+                        .iter()
+                        .map(|(x, y)| format!("{x},{y}"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                };
+                state.try_ms_write(&ws_encode_proxy("path_result", format!("{id} {points}")));
+            }
             NetMsg::RequestMods => {
                 if let Some(n) = &self.init_settings.paths.noita_save {
                     let res = get_mods(n);
@@ -1531,6 +1557,26 @@ impl NetManager {
                 };
 
                 state.world.cut_through_world(x, y_min, y_max, radius);
+            }
+            // "path_request <id> <start x> <start y> <goal x> <goal y>" from the notplayer AI.
+            Some("path_request") => {
+                let id: Option<u32> = msg.next().and_then(|s| s.parse().ok());
+                let mut coord = || msg.next().and_then(read_number).map(|v| v as i32);
+                let (Some(id), Some(sx), Some(sy), Some(gx), Some(gy)) =
+                    (id, coord(), coord(), coord(), coord())
+                else {
+                    error!("Missing arguments in path_request message: {text}");
+                    return;
+                };
+                self.send(
+                    self.peer.host_id(),
+                    &NetMsg::PathRequest {
+                        id,
+                        start: (sx, sy),
+                        goal: (gx, gy),
+                    },
+                    Reliability::Reliable,
+                );
             }
             Some("cut_through_world_line") => {
                 let x: Option<i32> = msg.next().and_then(read_number).map(|v| v as i32);
