@@ -365,7 +365,7 @@ do -- MARK: Choosing Movement
 	end
 
 	local function chase(state, x, y, air, fly)
-		if state.attackFoot then
+		if state.hasAttackFoot then
 			state.stopY = false
 			state.rest  = false
 		end
