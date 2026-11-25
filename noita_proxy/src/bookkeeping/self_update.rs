@@ -15,7 +15,7 @@ use crate::{
     releases::{Downloader, ReleasesError, Version, get_latest_release},
 };
 
-use super::self_restart::SelfRestarter;
+use super::{mod_manager::BUNDLED_MOD_ZIP, self_restart::SelfRestarter};
 
 struct VersionCheckResult {
     newest: Version,
@@ -226,6 +226,17 @@ fn extract_and_remove_zip(zip_file: PathBuf) -> Result<(), ReleasesError> {
         io::copy(&mut src, &mut dst)?;
         fs::rename(lib_name, format!("{lib_name}.tmp"))?;
         fs::rename(extract_lib_to, lib_name)?;
+    }
+    // A fork release carries the mod in the same zip. The proxy installs the mod from the copy next
+    // to the executable, so an old copy there would install the old mod again after the update.
+    if let Ok(mut src) = zip.by_name(BUNDLED_MOD_ZIP) {
+        let extract_mod_to = Path::new("tmp.mod");
+        {
+            let mut dst = File::create(extract_mod_to)?;
+            io::copy(&mut src, &mut dst)?;
+        }
+        fs::rename(extract_mod_to, BUNDLED_MOD_ZIP)?;
+        info!("Replaced the bundled mod");
     }
 
     self_replace::self_replace(extract_to)?;

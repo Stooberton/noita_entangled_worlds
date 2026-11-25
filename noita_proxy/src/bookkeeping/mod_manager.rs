@@ -371,7 +371,7 @@ pub fn get_progress(noita_save: Option<&Path>) -> Option<Vec<String>> {
 /// The file the mod is installed from when it sits next to the proxy executable. The release proxy
 /// downloads the mod of its own version from GitHub; a build that has no release (a fork, a test
 /// build) ships `quant.ew.zip` with the proxy instead. The zip is left in place after the install.
-const BUNDLED_MOD_ZIP: &str = "quant.ew.zip";
+pub(crate) const BUNDLED_MOD_ZIP: &str = "quant.ew.zip";
 
 fn bundled_mod_zip_in(dir: &Path) -> Option<PathBuf> {
     let zip = dir.join(BUNDLED_MOD_ZIP);
