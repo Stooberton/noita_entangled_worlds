@@ -183,7 +183,9 @@ do -- MARK: Choosing Movement
 				state.controlD = true
 			end
 		else
-			state.move = -1
+			-- The escape is over, so the next one picks its direction again.
+			state.move  = -1
+			state.stick = false
 		end
 
 		movement.SeekAir(state, air, fly)
