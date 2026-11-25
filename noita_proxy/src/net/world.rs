@@ -432,7 +432,11 @@ impl WorldManager {
                     .count();
                 info!(
                     "Role change: {} -> {}, at {:?}, camera {:?}, {} chunks held, {} known, {} explosions waiting",
-                    if self.is_notplayer { "notplayer" } else { "player" },
+                    if self.is_notplayer {
+                        "notplayer"
+                    } else {
+                        "player"
+                    },
                     if is_notplayer { "notplayer" } else { "player" },
                     self.my_pos,
                     self.cam_pos,
@@ -871,7 +875,11 @@ impl WorldManager {
         self.authority_map.insert(chunk, (source, priority));
         debug!(
             "Granting {chunk:?} to {source} at priority {priority}, with {}",
-            if chunk_data.is_some() { "terrain" } else { "no terrain" }
+            if chunk_data.is_some() {
+                "terrain"
+            } else {
+                "no terrain"
+            }
         );
         self.emit_msg(
             Destination::Peer(source),
