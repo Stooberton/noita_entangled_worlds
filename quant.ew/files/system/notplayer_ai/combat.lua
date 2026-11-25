@@ -483,7 +483,7 @@ do -- MARK: Targeting
 		if state.target == candidate then return end
 
 		local hasAmbrosia = body.HasAmbrosia(candidate)
-		local isPolied    = EntityHasTag(state.target, "polymorphed")
+		local isPolied    = EntityHasTag(candidate, "polymorphed")
 
 		-- Take the first offset that makes this a better target. A clear line that is not
 		-- better stops the search, a blocked one tries the next offset.
