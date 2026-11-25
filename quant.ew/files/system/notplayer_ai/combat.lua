@@ -368,8 +368,9 @@ do -- MARK: Targeting
 	local TARGET_KEEP_RADIUS = TARGET_RADIUS + 128
 
 	-- Invisible players are only seen this close, and kept as the target a little further out.
-	local INVISIBLE_RANGE      = 30
-	local INVISIBLE_KEEP_RANGE = INVISIBLE_RANGE + 32
+	local INVISIBLE_RANGE         = 30
+	local INVISIBLE_RANGE_SQUARED = INVISIBLE_RANGE * INVISIBLE_RANGE
+	local INVISIBLE_KEEP_RANGE    = INVISIBLE_RANGE + 32
 
 	-- Enemies are only targeted when no player can be shot, within this radius, and only if their
 	-- herd relation to the notplayer is below HOSTILE_RELATION.
@@ -479,7 +480,7 @@ do -- MARK: Targeting
 		local length           = dx * dx + dy * dy
 		local invisible        = IsInvisible(candidate)
 
-		if invisible and length > INVISIBLE_RANGE * INVISIBLE_RANGE then return end
+		if invisible and length > INVISIBLE_RANGE_SQUARED then return end
 		if state.target == candidate then return end
 
 		local hasAmbrosia = body.HasAmbrosia(candidate)
@@ -515,37 +516,57 @@ do -- MARK: Targeting
 		state.target            = candidate
 	end
 
-	-- With no clear shot at a player, go for a hostile creature in sight instead.
-	local function considerEnemies(state, handX, handY)
+	-- The squared distance to the enemy if it is hostile, seen, in a clear line and nearer than
+	-- bestLength (nil for no enemy found yet), otherwise nil. Every check only reads, so the order
+	-- does not change the result. The checks that reject the most creatures go first, the rare
+	-- rejections after them and the raycast last.
+	local function enemyLength(player, enemy, handX, handY, bestLength)
+		if EntityGetFirstComponent(enemy, "GenomeDataComponent") == nil then return nil end
+		if EntityGetHerdRelation(player, enemy) >= HOSTILE_RELATION then return nil end
+
+		local targetX, targetY = EntityGetTransform(enemy)
+		local dx               = handX - targetX
+		local dy               = handY - targetY
+		local length           = dx * dx + dy * dy
+
+		if bestLength ~= nil and length >= bestLength then return nil end
+
+		local filename = EntityGetFilename(enemy)
+		if filename == LAST_KNOWN_POSITION_FILE or filename == LUKKI_MINION_FILE then return nil end
+		if EntityHasTag(enemy, "ew_notplayer") then return nil end
+
+		if length > INVISIBLE_RANGE_SQUARED and IsInvisible(enemy) then return nil end
+		if RaytracePlatforms(handX, handY, targetX, targetY) then return nil end
+
+		return length
+	end
+
+	-- With no clear shot at a player, go for the nearest hostile creature in sight instead. The
+	-- list is not sorted by distance, so every enemy is checked before the nearest one is known.
+	local function considerEnemies(state, x, y, handX, handY)
 		local player = ctx.my_player.entity
-		local x, y   = EntityGetTransform(player)
 
-		for _, enemy in pairs(EntityGetInRadiusWithTag(x, y, ENEMY_RADIUS, "mortal")) do
-			local filename = EntityGetFilename(enemy)
-			local hostile  = filename ~= LAST_KNOWN_POSITION_FILE
-				and EntityGetComponent(enemy, "GenomeDataComponent") ~= nil
-				and EntityGetComponent(player, "GenomeDataComponent") ~= nil
-				and EntityGetHerdRelation(player, enemy) < HOSTILE_RELATION
-				and filename ~= LUKKI_MINION_FILE
-				and not EntityHasTag(enemy, "ew_notplayer")
+		-- Herd relations need a genome on both sides, so without one nothing is hostile.
+		if EntityGetFirstComponent(player, "GenomeDataComponent") == nil then return end
 
-			if hostile then
-				local targetX, targetY = EntityGetTransform(enemy)
-				local blocked          = RaytracePlatforms(handX, handY, targetX, targetY)
-				local dx               = handX - targetX
-				local dy               = handY - targetY
-				local length           = dx * dx + dy * dy
-				local hidden           = IsInvisible(enemy) and length > INVISIBLE_RANGE * INVISIBLE_RANGE
+		local best, bestLength
 
-				if not blocked and (state.lastDidHit or length < state.lastLength) and not hidden then
-					state.lastDidHit        = false
-					state.target            = enemy
-					state.lastLength        = length
-					state.targetIsPolied    = false
-					state.targetHasAmbrosia = false
-				end
+		for _, enemy in ipairs(EntityGetInRadiusWithTag(x, y, ENEMY_RADIUS, "mortal")) do
+			local length = enemyLength(player, enemy, handX, handY, bestLength)
+
+			if length ~= nil then
+				best       = enemy
+				bestLength = length
 			end
 		end
+
+		if best == nil then return end
+
+		state.lastDidHit        = false
+		state.target            = best
+		state.lastLength        = bestLength
+		state.targetIsPolied    = false
+		state.targetHasAmbrosia = false
 	end
 
 	function combat.FindTarget(state)
@@ -560,7 +581,7 @@ do -- MARK: Targeting
 		end
 
 		if state.lastDidHit then
-			considerEnemies(state, handX, handY)
+			considerEnemies(state, x, y, handX, handY)
 		end
 	end
 
