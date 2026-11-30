@@ -4,6 +4,7 @@ pub mod message_socket;
 
 pub mod basic_types;
 pub mod des;
+pub mod nav;
 
 pub use basic_types::*;
 

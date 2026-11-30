@@ -9,6 +9,7 @@ use addr_grabber::{grabbed_fns, grabbed_globals};
 use bimap::BiHashMap;
 use eyre::{Context, OptionExt, bail};
 use modules::{Module, ModuleCtx, entity_sync::EntitySync};
+use nav::nav_plan;
 use net::NetManager;
 #[cfg(target_arch = "x86")]
 use noita::ntypes::Entity;
@@ -37,6 +38,7 @@ use std::{
 use std::{num::NonZero, sync::MutexGuard};
 mod addr_grabber;
 mod modules;
+mod nav;
 mod net;
 pub mod noita;
 
@@ -677,6 +679,7 @@ pub unsafe extern "C" fn luaopen_ewext(lua: *mut lua_State) -> c_int {
         add_lua_fn!(test_fn);
         add_lua_fn!(bench_fn);
         add_lua_fn!(probe);
+        add_lua_fn!(nav_plan);
 
         add_lua_fn!(netmanager_connect);
         add_lua_fn!(netmanager_recv);

@@ -177,6 +177,59 @@ impl ChunkState {
 /// given up. `update` runs about every 8 ms, so this is some 5 seconds; a transfer between two
 /// peers takes a fraction of a second.
 const TRANSFER_TIMEOUT_TICKS: u64 = 625;
+/// The store of chunks that no authority holds. It notes each chunk it changes, so that the
+/// host's cells for the notplayer planner are made again for it; see `pathfind::NavCells`. Reads
+/// go through `Deref`; every write goes through a method here.
+#[derive(Default)]
+pub(crate) struct ChunkStorage {
+    chunks: FxHashMap<ChunkCoord, ChunkData>,
+    changed: FxHashSet<ChunkCoord>,
+}
+
+impl std::ops::Deref for ChunkStorage {
+    type Target = FxHashMap<ChunkCoord, ChunkData>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.chunks
+    }
+}
+
+impl ChunkStorage {
+    fn new(chunks: FxHashMap<ChunkCoord, ChunkData>) -> Self {
+        Self {
+            changed: chunks.keys().copied().collect(),
+            chunks,
+        }
+    }
+
+    pub(crate) fn insert(&mut self, coord: ChunkCoord, data: ChunkData) -> Option<ChunkData> {
+        self.changed.insert(coord);
+        self.chunks.insert(coord, data)
+    }
+
+    pub(crate) fn entry(
+        &mut self,
+        coord: ChunkCoord,
+    ) -> std::collections::hash_map::Entry<'_, ChunkCoord, ChunkData> {
+        self.changed.insert(coord);
+        self.chunks.entry(coord)
+    }
+
+    fn iter_mut(&mut self) -> std::collections::hash_map::IterMut<'_, ChunkCoord, ChunkData> {
+        self.changed.extend(self.chunks.keys().copied());
+        self.chunks.iter_mut()
+    }
+
+    fn clear(&mut self) {
+        self.changed.extend(self.chunks.keys().copied());
+        self.chunks.clear();
+    }
+
+    fn take_changed(&mut self) -> FxHashSet<ChunkCoord> {
+        std::mem::take(&mut self.changed)
+    }
+}
+
 // TODO handle exits.
 pub(crate) struct WorldManager {
     pub nice_terraforming: bool,
@@ -191,7 +244,10 @@ pub(crate) struct WorldManager {
     /// We use that to create changes to be sent to other clients.
     outbound_model: WorldModel,
     /// Stores chunks that aren't under any authority.
-    chunk_storage: FxHashMap<ChunkCoord, ChunkData>,
+    chunk_storage: ChunkStorage,
+    /// Host only: the cells of the explored world for the notplayer planner, kept up to date with
+    /// the chunks; see `refresh_nav_cells`.
+    nav_cells: pathfind::NavCells,
     /// Who is the current chunk authority.
     authority_map: FxHashMap<ChunkCoord, (OmniPeerId, u8)>,
     /// Chunk states, according to docs/distributed_world_sync.drawio
@@ -275,6 +331,7 @@ impl WorldManager {
         for (ch, c) in chunk_storage.iter() {
             let _ = tx.send((*ch, c.clone()));
         }
+        let chunk_storage = ChunkStorage::new(chunk_storage);
         let (fx, _) = mpsc::channel::<(ChunkCoord, ChunkData)>();
         if is_host {
             (
@@ -290,6 +347,7 @@ impl WorldManager {
                     outbound_model: Default::default(),
                     authority_map: Default::default(),
                     chunk_storage,
+                    nav_cells: Default::default(),
                     chunk_state: Default::default(),
                     emitted_messages: Default::default(),
                     current_update: 0,
@@ -326,6 +384,7 @@ impl WorldManager {
                     outbound_model: Default::default(),
                     authority_map: Default::default(),
                     chunk_storage,
+                    nav_cells: Default::default(),
                     chunk_state: Default::default(),
                     emitted_messages: Default::default(),
                     current_update: 0,
@@ -351,25 +410,55 @@ impl WorldManager {
         }
     }
 
-    /// Waypoints for the notplayer AI from `start` towards `goal`, in world pixels; see
-    /// `pathfind`. Our own live chunks are the newest terrain, then the chunks we listen to, then
-    /// the store, which on the host holds every chunk that was handed back.
-    pub(crate) fn find_path(&self, start: (i32, i32), goal: (i32, i32)) -> Vec<(i32, i32)> {
-        pathfind::find_path(
-            start,
-            goal,
-            |chunk| {
-                self.outbound_model
-                    .get_chunk_data(chunk)
-                    .or_else(|| self.inbound_model.get_chunk_data(chunk))
-                    .or_else(|| self.chunk_storage.get(&chunk).cloned())
-            },
-            &self.materials,
-        )
+    /// The cells of the explored world for the plan thread; see `pathfind`.
+    pub(crate) fn nav_cells(&self) -> pathfind::SharedCells {
+        self.nav_cells.shared()
+    }
+
+    /// Host only: make the planner cells of the chunks that changed, within a time limit. Our own
+    /// live chunks are the newest terrain, then the chunks we listen to, then the store, which on
+    /// the host holds every chunk that was handed back.
+    fn refresh_nav_cells(&mut self) {
+        let changed = [
+            self.outbound_model.take_nav_changed(),
+            self.inbound_model.take_nav_changed(),
+            self.chunk_storage.take_changed(),
+        ];
+        if !self.is_host {
+            return;
+        }
+        for chunks in changed {
+            self.nav_cells.mark(chunks);
+        }
+        if self.nav_cells.materials_changed(&self.materials) {
+            let all: Vec<ChunkCoord> = self
+                .outbound_model
+                .chunk_coords()
+                .chain(self.inbound_model.chunk_coords())
+                .chain(self.chunk_storage.keys().copied())
+                .collect();
+            self.nav_cells.mark(all);
+        }
+        let (outbound, inbound, storage) = (
+            &self.outbound_model,
+            &self.inbound_model,
+            &self.chunk_storage,
+        );
+        self.nav_cells.refresh(&self.materials, |coord| {
+            if let Some(chunk) = outbound.chunk(coord) {
+                pathfind::ChunkSource::Live(chunk)
+            } else if let Some(chunk) = inbound.chunk(coord) {
+                pathfind::ChunkSource::Live(chunk)
+            } else if let Some(data) = storage.get(&coord) {
+                pathfind::ChunkSource::Stored(data)
+            } else {
+                pathfind::ChunkSource::Missing
+            }
+        });
     }
 
     pub(crate) fn get_chunks(&self) -> FxHashMap<ChunkCoord, ChunkData> {
-        self.chunk_storage.clone()
+        (*self.chunk_storage).clone()
     }
 
     pub(crate) fn add_update(&mut self, update: NoitaWorldUpdate) {
@@ -573,6 +662,7 @@ impl WorldManager {
     pub(crate) fn update(&mut self) {
         self.ticks += 1;
         self.unload_chunks(false);
+        self.refresh_nav_cells();
     }
 
     /// The local game went away. Give up every chunk the way an unload would: authority goes back
@@ -2673,7 +2763,7 @@ impl Drop for WorldManager {
     fn drop(&mut self) {
         if self.is_host {
             self.merge_live_chunks_into_storage();
-            self.save_state.save(&self.chunk_storage);
+            self.save_state.save(&*self.chunk_storage);
             info!("Saved chunk data");
         }
     }

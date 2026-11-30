@@ -158,6 +158,22 @@ local function build_settings()
                     scope = MOD_SETTING_SCOPE_RUNTIME,
                 },
                 {
+                    id = "nav_debug",
+                    ui_name = "notplayer path debug",
+                    ui_description = "the key below plans a notplayer path from you to the mouse and draws it",
+                    value_default = false,
+                    scope = MOD_SETTING_SCOPE_RUNTIME,
+                },
+                {
+                    id = "rebind_nav_debug",
+                    ui_name = "notplayer path debug button",
+                    ui_description = "plan and draw a path to the mouse",
+                    value_default = "17",
+                    ui_fn = ui_get_input,
+                    is_waiting_for_input = false,
+                    scope = MOD_SETTING_SCOPE_RUNTIME,
+                },
+                {
                     id = "ptt_toggle",
                     ui_name = "toggle mute",
                     ui_description = "toggle mute instead of hold to push to talk",

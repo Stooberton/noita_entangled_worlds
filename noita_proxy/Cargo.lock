@@ -4468,6 +4468,7 @@ version = "0.1.0"
 dependencies = [
  "bitcode",
  "eyre",
+ "rustc-hash 2.1.2",
  "strum 0.27.2",
  "tracing",
 ]

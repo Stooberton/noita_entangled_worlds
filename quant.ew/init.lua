@@ -93,6 +93,7 @@ local function load_modules()
 
     -- ctx.load_system("spawn_hooks")
     ctx.dofile_and_add_hooks("mods/quant.ew/files/system/proxy_info.lua")
+    ctx.dofile_and_add_hooks("mods/quant.ew/files/system/notplayer_ai/nav_debug.lua")
     ctx.load_system("perk_patches")
 
     ctx.load_system("player_tether")

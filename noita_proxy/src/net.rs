@@ -41,7 +41,7 @@ use crate::{
 };
 use shared::des::ProxyToDes;
 use tangled::Reliability;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 mod audio;
 mod des;
 mod fragment;
@@ -94,6 +94,10 @@ pub(crate) struct NetInnerState {
     flags: FxHashSet<String>,
     /// Pieces of large messages that are still arriving.
     fragments: fragment::Reassembler,
+    /// Host only: when each peer last had a path search, see `PATH_REQUEST_INTERVAL`.
+    last_path_request: FxHashMap<OmniPeerId, Instant>,
+    /// Host only: the thread that makes notplayer plans, started with the first request.
+    plans: Option<world::pathfind::PlanThread>,
 }
 
 impl NetInnerState {
@@ -130,6 +134,11 @@ enum FlagType {
 /// allocates it *before* decompressing, so ~8 hostile bytes could request a
 /// 4 GiB allocation. Read the prefix ourselves and reject implausible sizes.
 const MAX_DECOMPRESSED_LEN: usize = 64 * 1024 * 1024;
+
+/// The host runs at most one notplayer path search for each peer in this interval.
+const PATH_REQUEST_INTERVAL: Duration = Duration::from_secs(1);
+/// The key of the binary proxy message that carries a plan to the mod; see `nav.lua`.
+const PATH_RESULT_KEY: u8 = 1;
 
 fn decompress_bounded(data: &[u8]) -> Option<Vec<u8>> {
     let (size, rest) = lz4_flex::block::uncompressed_size(data).ok()?;
@@ -508,6 +517,8 @@ impl NetManager {
             flags: self.init_settings.save_state.load().unwrap_or_default(),
             audio: audio_state,
             fragments: Default::default(),
+            last_path_request: Default::default(),
+            plans: None,
         };
         let mut last_iter = Instant::now();
         let path = crate::player_path(self.init_settings.paths.noita_quantew_install.clone());
@@ -649,6 +660,16 @@ impl NetManager {
                 self.do_message_request(msg)
             }
             state.world.update();
+            // Plans the plan thread made since the last pass.
+            if let Some(plans) = &state.plans {
+                for done in plans.take_done() {
+                    let message = NetMsg::PathResult {
+                        id: done.id,
+                        plan: done.plan,
+                    };
+                    self.send(done.peer, &message, Reliability::Reliable);
+                }
+            }
 
             let updates = state.world.get_noita_updates();
             for update in updates {
@@ -915,30 +936,47 @@ impl NetManager {
             // Put together before this point; one that gets here was inside another fragment.
             NetMsg::Fragment { .. } => {}
             // Only the host has the terrain of the whole explored world.
-            NetMsg::PathRequest { id, start, goal } => {
+            NetMsg::PathRequest {
+                id,
+                start,
+                goal,
+                fuel,
+            } => {
                 if !self.is_host() {
                     warn!("{src} sent PathRequest to not-host.");
                     return;
                 }
-                let waypoints = state.world.find_path(start, goal);
-                self.send(
-                    src,
-                    &NetMsg::PathResult { id, waypoints },
-                    Reliability::Reliable,
-                );
+                // A search runs on this thread, so each peer gets at most one in an interval.
+                // A request dropped here is not answered; the AI asks again on its own.
+                let now = Instant::now();
+                if state
+                    .last_path_request
+                    .get(&src)
+                    .is_some_and(|last| now.duration_since(*last) < PATH_REQUEST_INTERVAL)
+                {
+                    debug!("Dropped a path request from {src}: too soon after the last one");
+                    return;
+                }
+                state.last_path_request.insert(src, now);
+                let cells = state.world.nav_cells();
+                let plans = state
+                    .plans
+                    .get_or_insert_with(|| world::pathfind::PlanThread::start(cells));
+                plans.ask(world::pathfind::PlanJob {
+                    peer: src,
+                    id,
+                    start,
+                    goal,
+                    fuel,
+                    asked: now,
+                });
             }
-            NetMsg::PathResult { id, waypoints } => {
-                // One value for the mod: "x,y,x,y,...", or "none".
-                let points = if waypoints.is_empty() {
-                    "none".to_owned()
-                } else {
-                    waypoints
-                        .iter()
-                        .map(|(x, y)| format!("{x},{y}"))
-                        .collect::<Vec<_>>()
-                        .join(",")
-                };
-                state.try_ms_write(&ws_encode_proxy("path_result", format!("{id} {points}")));
+            NetMsg::PathResult { id, plan } => {
+                // As a binary message, as the plan text has spaces and lines: "<id>\n<plan>".
+                state.try_ms_write(&ws_encode_proxy_bin(
+                    PATH_RESULT_KEY,
+                    format!("{id}\n{plan}").as_bytes(),
+                ));
             }
             NetMsg::RequestMods => {
                 if let Some(n) = &self.init_settings.paths.noita_save {
@@ -1576,12 +1614,13 @@ impl NetManager {
 
                 state.world.cut_through_world(x, y_min, y_max, radius);
             }
-            // "path_request <id> <start x> <start y> <goal x> <goal y>" from the notplayer AI.
+            // "path_request <id> <start x> <start y> <goal x> <goal y> <fuel>" from the notplayer
+            // AI.
             Some("path_request") => {
                 let id: Option<u32> = msg.next().and_then(|s| s.parse().ok());
-                let mut coord = || msg.next().and_then(read_number).map(|v| v as i32);
-                let (Some(id), Some(sx), Some(sy), Some(gx), Some(gy)) =
-                    (id, coord(), coord(), coord(), coord())
+                let mut number = || msg.next().and_then(read_number).map(|v| v as f32);
+                let (Some(id), Some(sx), Some(sy), Some(gx), Some(gy), Some(fuel)) =
+                    (id, number(), number(), number(), number(), number())
                 else {
                     error!("Missing arguments in path_request message: {text}");
                     return;
@@ -1592,6 +1631,7 @@ impl NetManager {
                         id,
                         start: (sx, sy),
                         goal: (gx, gy),
+                        fuel,
                     },
                     Reliability::Reliable,
                 );

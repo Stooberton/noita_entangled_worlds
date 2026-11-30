@@ -57,17 +57,19 @@ pub(crate) enum NetMsg {
         total: u32,
         data: Vec<u8>,
     },
-    /// A notplayer's game asks the host for a path from `start` to `goal`, in world pixels. The
-    /// host answers the sender with `PathResult` and the same `id`.
+    /// A notplayer's game asks the host for a plan from `start` to `goal`, in world pixels, with
+    /// `fuel` seconds of flight left. The host plans over every chunk of the explored world and
+    /// answers the sender with `PathResult` and the same `id`.
     PathRequest {
         id: u32,
-        start: (i32, i32),
-        goal: (i32, i32),
+        start: (f32, f32),
+        goal: (f32, f32),
+        fuel: f32,
     },
-    /// Waypoints in world pixels for the `PathRequest` with this `id`; empty when there is none.
+    /// The plan for the `PathRequest` with this `id`, as the text of `shared::nav::plan_text`.
     PathResult {
         id: u32,
-        waypoints: Vec<(i32, i32)>,
+        plan: String,
     },
 }
 

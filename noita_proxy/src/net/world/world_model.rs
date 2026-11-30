@@ -31,6 +31,10 @@ pub(crate) struct WorldModel {
     /// pixels that changed. Only meaningful for the inbound model, which is the
     /// only one that gets serialized back to Noita.
     full_write_chunks: FxHashSet<ChunkCoord>,
+    /// Chunks whose pixels changed, or that were removed, since the last `take_nav_changed`: the
+    /// host's cells for the notplayer planner must be made again for them. Kept apart from
+    /// `updated_chunks`, which world sync clears on its own schedule.
+    nav_changed: FxHashSet<ChunkCoord>,
 }
 
 /// Contains full info abount a chunk, RLE encoded.
@@ -194,6 +198,7 @@ impl WorldModel {
                 if chunk_coord != new_chunk_coord {
                     if chunk_dirty {
                         self.updated_chunks.insert(chunk_coord);
+                        self.nav_changed.insert(chunk_coord);
                         changed.remove(&chunk_coord);
                         chunk_dirty = false;
                     }
@@ -219,6 +224,7 @@ impl WorldModel {
         }
         if chunk_dirty {
             self.updated_chunks.insert(chunk_coord);
+            self.nav_changed.insert(chunk_coord);
             changed.remove(&chunk_coord);
         }
     }
@@ -301,6 +307,7 @@ impl WorldModel {
 
     pub(crate) fn apply_chunk_delta(&mut self, delta: &ChunkDelta) {
         self.updated_chunks.insert(delta.chunk_coord);
+        self.nav_changed.insert(delta.chunk_coord);
         let chunk = self.chunks.entry(delta.chunk_coord).or_default();
         let mut offset = 0;
         for run in delta.runs.iter() {
@@ -362,6 +369,7 @@ impl WorldModel {
     }
 
     pub fn reset(&mut self) {
+        self.nav_changed.extend(self.chunks.keys().copied());
         self.chunks.clear();
         self.updated_chunks.clear();
         self.full_write_chunks.clear();
@@ -373,6 +381,7 @@ impl WorldModel {
         // A snapshot, not a diff: the receiver has no reason to trust its own
         // copy of this chunk, so it has to be written to the game whole.
         self.full_write_chunks.insert(chunk);
+        self.nav_changed.insert(chunk);
         let chunk = self.chunks.entry(chunk).or_default();
         chunk_data.apply_to_chunk(chunk);
     }
@@ -382,7 +391,21 @@ impl WorldModel {
         Some(chunk.to_chunk_data())
     }
 
+    pub(crate) fn chunk(&self, chunk: ChunkCoord) -> Option<&Chunk> {
+        self.chunks.get(&chunk)
+    }
+
+    pub(crate) fn chunk_coords(&self) -> impl Iterator<Item = ChunkCoord> + '_ {
+        self.chunks.keys().copied()
+    }
+
+    /// The chunks that changed since the last call; see `nav_changed`.
+    pub(crate) fn take_nav_changed(&mut self) -> FxHashSet<ChunkCoord> {
+        std::mem::take(&mut self.nav_changed)
+    }
+
     pub(crate) fn forget_chunk(&mut self, chunk: ChunkCoord) {
+        self.nav_changed.insert(chunk);
         self.chunks.remove(&chunk);
         self.updated_chunks.remove(&chunk);
         self.full_write_chunks.remove(&chunk);
