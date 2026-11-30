@@ -14,6 +14,30 @@ net._rpc_inner = {
 }
 net.rpc = {}
 net.connect_failed = false
+-- Set when the link to the proxy is gone: the reason the proxy gave ("host_left", "kicked",
+-- "host_unreachable"), or "proxy_lost" when the socket closed without one. Once set, nothing
+-- more is read from or sent to the proxy.
+net.closed = nil
+
+local CLOSED_MESSAGES = {
+    host_left = "Lost the connection to the host. The host left, or the network failed.",
+    kicked = "The host removed you from the lobby.",
+    host_unreachable = "Lost the connection to the host. Messages to the host stopped going through.",
+    proxy_lost = "Lost the connection to the proxy.",
+}
+
+function net.close(reason)
+    if net.closed ~= nil then
+        return
+    end
+    net.closed = reason
+    print("Entangled Worlds: connection closed: " .. reason)
+    GamePrint(net.closed_message())
+end
+
+function net.closed_message()
+    return CLOSED_MESSAGES[net.closed] or CLOSED_MESSAGES.proxy_lost
+end
 
 local rpc_inner = net._rpc_inner
 
@@ -175,14 +199,23 @@ local function handle_message(msg)
 end
 
 function net.update()
-    while true do
-        local msg = ewext.netmanager_recv()
+    while net.closed == nil do
+        -- The proxy closes the socket when it leaves the lobby. Usually it sends "lobby_closed"
+        -- first, and this read fails right after it.
+        local ok, msg = pcall(ewext.netmanager_recv)
+        if not ok then
+            print("Entangled Worlds: read from proxy failed: " .. tostring(msg))
+            net.close("proxy_lost")
+            return
+        end
         if msg == nil then
             break
         end
         handle_message(msg)
     end
-    ewext.netmanager_flush()
+    if net.closed == nil then
+        ewext.netmanager_flush()
+    end
 end
 
 function net.init()
@@ -204,6 +237,9 @@ local DEST_FLAGS = 0
 local MOD_RELIABLE = 4 -- 0b101
 
 function net.send_internal(msg, dest, reliable)
+    if net.closed ~= nil then
+        return
+    end
     if reliable then
         dest = dest + MOD_RELIABLE
     end
@@ -211,6 +247,9 @@ function net.send_internal(msg, dest, reliable)
 end
 
 function net.send_flags(flags)
+    if net.closed ~= nil then
+        return
+    end
     local dest = DEST_FLAGS + MOD_RELIABLE
     ewext.netmanager_send(string.char(dest) .. flags)
 end
@@ -240,6 +279,9 @@ function net.proxy_send(key, value)
 end
 
 function net.proxy_bin_send(key, value)
+    if net.closed ~= nil then
+        return
+    end
     ewext.netmanager_send(string.char(DEST_PROXY_BIN, key) .. value)
 end
 

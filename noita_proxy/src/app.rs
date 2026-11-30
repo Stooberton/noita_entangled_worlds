@@ -1279,6 +1279,11 @@ impl App {
             }
         });
         goto_menu |= netman.back_out.load(Ordering::Relaxed);
+        let leave_reason = if goto_menu {
+            netman.leave_reason.lock().unwrap().take()
+        } else {
+            None
+        };
         netman
             .enable_recorder
             .store(self.app_saved_state.record_all, Ordering::Relaxed);
@@ -1289,7 +1294,12 @@ impl App {
             }
         }
         if goto_menu {
-            self.state = AppState::Connect;
+            self.state = match leave_reason {
+                Some(reason) => AppState::Error {
+                    message: tr(&format!("lobby_closed_{reason}")),
+                },
+                None => AppState::Connect,
+            };
         }
     }
 }

@@ -526,7 +526,7 @@ local function on_world_pre_update_inner()
     GlobalsSetValue("ew_player_rng", tostring(GameGetFrameNum()))
 
     net.update()
-    if ctx.run_ended then
+    if ctx.run_ended or net.closed ~= nil then
         return
     end
 
@@ -656,6 +656,13 @@ function OnWorldPreUpdate() -- This is called every time the game is about to st
         end
         return
     end
+    if net.closed ~= nil then
+        if GameGetFrameNum() % 600 == 0 then
+            GamePrint(net.closed_message())
+            GamePrint("This run is no longer connected. Return to the main menu, then join the lobby again.")
+        end
+        return
+    end
     util.tpcall(on_world_pre_update_inner)
     --[[if InputIsKeyJustDown(11) then
         local x, y = EntityGetTransform(ctx.my_player.entity)
@@ -700,7 +707,7 @@ local function on_world_post_update_inner()
 end
 
 function OnWorldPostUpdate() -- This is called every time the game has finished updating the world
-    if net.connect_failed then
+    if net.connect_failed or net.closed ~= nil then
         return
     end
     util.tpcall(on_world_post_update_inner)

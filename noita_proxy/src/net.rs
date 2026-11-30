@@ -295,6 +295,8 @@ pub struct NetManager {
     is_cess: AtomicBool,
     duplicate: AtomicBool,
     pub back_out: AtomicBool,
+    /// Why this client left the lobby, see `leave_lobby`. The app shows it on the error screen.
+    pub leave_reason: Mutex<Option<&'static str>>,
     pub chunk_map: Mutex<FxHashMap<ChunkCoord, RgbaImage>>,
     #[allow(clippy::type_complexity)]
     pub players_sprite: Mutex<FxHashMap<OmniPeerId, (Option<WorldPos>, bool, bool, RgbaImage)>>,
@@ -337,6 +339,7 @@ impl NetManager {
             is_cess: Default::default(),
             duplicate: Default::default(),
             back_out: Default::default(),
+            leave_reason: Default::default(),
             chunk_map: Default::default(),
             players_sprite: Default::default(),
             reset_map: AtomicBool::new(false),
@@ -813,7 +816,7 @@ impl NetManager {
                     id.into(),
                 )));
                 if id == self.peer.host_id() {
-                    self.back_out.store(true, Ordering::Relaxed)
+                    self.leave_lobby(state, "host_left");
                 }
             }
             omni::OmniNetworkEvent::SendBacklogStuck(id) => {
@@ -826,7 +829,7 @@ impl NetManager {
                     error!(
                         "Leaving the lobby: our reliable messages to {id} have been backed up for too long"
                     );
-                    self.back_out.store(true, Ordering::Relaxed);
+                    self.leave_lobby(state, "host_unreachable");
                 }
             }
             omni::OmniNetworkEvent::Message { src, data } => {
@@ -1013,7 +1016,7 @@ impl NetManager {
                     );
                 }
             }
-            NetMsg::Kick => self.back_out.store(true, Ordering::Relaxed),
+            NetMsg::Kick => self.leave_lobby(state, "kicked"),
             NetMsg::RemoteMsg(remote_message) => self.handle_remote_msg(state, src, remote_message),
             NetMsg::ForwardDesToProxy(des_to_proxy) => {
                 state.des.handle_noita_msg(src, des_to_proxy)
@@ -1428,6 +1431,21 @@ impl NetManager {
             }
             self.stopped.store(true, Ordering::Relaxed);
         })
+    }
+
+    /// Leaves the lobby as a client. The game is told why first, so it can stop with a clear
+    /// message instead of failing on the closed socket. `reason` is the value of the
+    /// `lobby_closed` message, and `lobby_closed_{reason}` is its translation key.
+    fn leave_lobby(&self, state: &mut NetInnerState, reason: &'static str) {
+        info!("Leaving the lobby: {reason}");
+        state.try_ms_write(&ws_encode_proxy("lobby_closed", reason));
+        if let Some(ws) = &mut state.ms
+            && let Err(err) = ws.flush()
+        {
+            warn!("Could not send lobby_closed to the game: {err}");
+        }
+        self.leave_reason.lock().unwrap().get_or_insert(reason);
+        self.back_out.store(true, Ordering::Relaxed);
     }
 
     fn resend_game_settings(&self) {

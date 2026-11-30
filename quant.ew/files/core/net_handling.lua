@@ -130,6 +130,11 @@ function net_handling.proxy.join(_, peer_id)
     ctx.left_peers[peer_id] = nil
 end
 
+-- The proxy is about to leave the lobby and close the socket.
+function net_handling.proxy.lobby_closed(_, reason)
+    net.close(reason)
+end
+
 function net_handling.proxy.leave(_, peer_id)
     ctx.left_peers[peer_id] = true
     local player = ctx.players[peer_id]

@@ -149,6 +149,9 @@ Record-everything-sent-to-noita = Record EVERYTHING sent to noita.
 ## IP Connect
 
 ip_could_not_connect = Could not connect
+lobby_closed_host_left = Lost the connection to the host. The host left the lobby, or the network failed.
+lobby_closed_kicked = The host removed you from the lobby.
+lobby_closed_host_unreachable = Lost the connection to the host. Messages to the host stopped going through.
 ip_wait_for_connection = Connecting to ip...
 ## Info
 
