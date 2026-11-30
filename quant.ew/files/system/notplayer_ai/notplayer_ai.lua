@@ -2,10 +2,10 @@
 -- the dead player's own machine; other peers see the body through the usual player sync.
 --
 -- body.lua knows the notplayer itself (status, potions, held item, buttons), combat.lua does
--- the fighting and movement.lua the getting around. This file sets them up and runs one frame.
+-- the fighting and movement/ the getting around. This file sets them up and runs one frame.
 local body     = dofile_once("mods/quant.ew/files/system/notplayer_ai/body.lua")
 local combat   = dofile_once("mods/quant.ew/files/system/notplayer_ai/combat.lua")
-local movement = dofile_once("mods/quant.ew/files/system/notplayer_ai/movement.lua")
+local movement = dofile_once("mods/quant.ew/files/system/notplayer_ai/movement/movement.lua")
 local spectate = dofile_once("mods/quant.ew/files/system/spectate/spectate.lua")
 
 -- TODO lake music box
