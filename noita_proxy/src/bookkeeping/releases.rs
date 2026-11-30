@@ -265,7 +265,8 @@ mod version_tests {
 
     #[test]
     fn the_fork_version_parses_from_the_mod_file_and_is_newer_than_upstream() {
-        let fork = Version::parse_from_mod("return \"1.6.9002\"").unwrap();
+        let mod_file = format!("return \"{}\"", env!("CARGO_PKG_VERSION"));
+        let fork = Version::parse_from_mod(&mod_file).unwrap();
         assert_eq!(fork, Version::current());
         // A lobby of the upstream release is a different version, so it cannot be joined.
         assert_ne!(fork, Version::parse_from_mod("return \"1.6.8\"").unwrap());
